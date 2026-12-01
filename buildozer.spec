@@ -5,7 +5,7 @@ package.domain = org.snapster
 source.dir = .
 source.include_exts = py
 version = 1.0
-requirements = python3,pygame
+requirements = python3==3.11.15,hostpython3==3.11.15,pygame
 orientation = landscape
 fullscreen = 1
 android.api = 36
@@ -19,3 +19,4 @@ android.accept_sdk_license = True
 [buildozer]
 log_level = 2
 warn_on_root = 1
+
