@@ -36,6 +36,16 @@ jobs:
       - name: Restore keystore from secret
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/upload-key.jks"
 
+      - name: Restore build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.buildozer
+            .buildozer
+          key: buildozer-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            buildozer-${{ runner.os }}-
+
       - name: Build release AAB
         env:
           P4A_RELEASE_KEYSTORE: ${{ runner.temp }}/upload-key.jks
@@ -43,6 +53,15 @@ jobs:
           P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
           P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEY_PASSWORD }}
         run: buildozer -v android release
+
+      - name: Save build cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.buildozer
+            .buildozer
+          key: buildozer-${{ runner.os }}-${{ github.run_id }}
 
       - name: Upload AAB
         uses: actions/upload-artifact@v4
