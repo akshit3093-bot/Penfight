@@ -25,7 +25,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y git zip unzip autoconf automake libtool \
-            pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev
+            libltdl-dev autoconf-archive pkg-config zlib1g-dev \
+            libncurses-dev cmake libffi-dev libssl-dev
 
       - name: Install Buildozer
         run: |
