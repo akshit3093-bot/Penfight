@@ -1264,7 +1264,7 @@ def render_pen_surface(spec, primary_color, accent_color, scale=1.0, cap_on=True
         _PEN_BASE_CACHE[cache_key] = hires
 
     if target_l == hires.get_width() and target_t == hires.get_height():
-        return hires.copy()
+        return hires
     return pygame.transform.smoothscale(hires, (target_l, target_t))
 
 
@@ -1288,18 +1288,10 @@ def draw_pen(surface, pen, boosted=False, fall_scale=1.0):
         is_split_half=pen.get("is_split_half", False),
     )
 
-    contact_pad = max(2, int(3 * fall_scale))
-    c_surf = pygame.Surface((surf.get_width(), surf.get_height() + contact_pad), pygame.SRCALPHA)
-    pygame.draw.rect(
-        c_surf,
-        (15, 17, 22, 42),
-        (2, surf.get_height() - 1, max(4, surf.get_width() - 4), contact_pad),
-        border_radius=2,
-    )
-    c_surf.blit(surf, (0, 0))
-
-    rotated = pygame.transform.rotate(c_surf, -math.degrees(body.angle))
-    rect = rotated.get_rect(center=(body.position.x, body.position.y))
+    rotated = pygame.transform.rotate(surf, -math.degrees(body.angle))
+    rect = rotated.get_rect(center=(cx, cy))
+    shadow_rect = rect.move(0, max(2, int(3 * fall_scale)))
+    pygame.draw.ellipse(surface, (15, 17, 22), shadow_rect.inflate(-6, -max(2, int(rect.height * 0.35))))
     surface.blit(rotated, rect.topleft)
 
 
@@ -1806,9 +1798,8 @@ def fx_on_hit(cx, cy, hit_impulse, pen_a, pen_b):
     same_owner = (pen_a["theme"] is pen_b["theme"])
     col = (255, 255, 255) if same_owner else (255, 217, 138)
 
-    if hit_val < 18.0:
-        # Gentle graze puff: 2-3 small slow particles, no desk shake
-        t = hit_val / 18.0
+    if hit_val < 28.0:
+        t = hit_val / 28.0
         count = 2 if t < 0.5 else 3
         spd = 65.0 + t * 55.0
         for _ in range(count):
@@ -1824,7 +1815,6 @@ def fx_on_hit(cx, cy, hit_impulse, pen_a, pen_b):
                 "r": 1.5 + random.random() * 1.1,
             })
     else:
-        # Solid to heavy hit: scales particle count, speed, and desk shake
         count = min(16, int(4 + hit_val / 28.0))
         fx_burst(cx, cy, count, col, spd=185.0 + min(275.0, hit_val))
         fx_state["shake"] = min(9.0, fx_state["shake"] + hit_val / 58.0)
@@ -1869,6 +1859,10 @@ def create_comic_ringout_bubble(world_pos, is_self_out=False, is_double_out=Fals
     }
 
 
+def has_active_fx(bubbles_list):
+    return bool(fx_state["parts"] or fx_state["texts"] or bubbles_list or fx_state["shake"] > 0.1)
+
+
 def step_and_draw_fx(surface, bubbles_list, dt):
     damp = 0.92 ** (dt * 60.0)
     kept_parts = []
@@ -1880,11 +1874,11 @@ def step_and_draw_fx(surface, bubbles_list, dt):
         p["life"] -= dt
         if p["life"] > 0:
             kept_parts.append(p)
-            alpha = max(0, min(255, int(p["life"] * 2.0 * 255)))
-            r = max(1, int(round(p["r"])))
-            ps = pygame.Surface((r * 2 + 2, r * 2 + 2), pygame.SRCALPHA)
-            pygame.draw.circle(ps, (*p["color"][:3], alpha), (r + 1, r + 1), r)
-            surface.blit(ps, (int(p["x"] - r - 1), int(p["y"] - r - 1)))
+            fade = max(0.25, min(1.0, p["life"] * 2.0))
+            r = max(1, int(round(p["r"] * fade)))
+            c = p["color"][:3]
+            draw_c = (int(c[0] * fade), int(c[1] * fade), int(c[2] * fade))
+            pygame.draw.circle(surface, draw_c, (int(p["x"]), int(p["y"])), r)
     fx_state["parts"] = kept_parts
 
     kept_texts = []
@@ -1893,11 +1887,8 @@ def step_and_draw_fx(surface, bubbles_list, dt):
         t["life"] -= dt
         if t["life"] > 0:
             kept_texts.append(t)
-            alpha = max(0, min(255, int(t["life"] * 255)))
             outline_s = med_font.render(t["text"], True, (10, 14, 20))
             fill_s = med_font.render(t["text"], True, t["color"])
-            outline_s.set_alpha(alpha)
-            fill_s.set_alpha(alpha)
             cx, cy = int(t["x"]), int(t["y"])
             for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 2)):
                 surface.blit(outline_s, outline_s.get_rect(center=(cx + ox, cy + oy)))
@@ -3571,7 +3562,8 @@ def run_game():
                 all_active_before = get_all_active_pens()
                 was_moving = not pens_stopped(all_active_before)
 
-                sub_dt = 1.0 / (60.0 * PHYSICS_SUBSTEPS)
+                clamped_dt = min(dt_frame, 1.0 / 24.0)
+                sub_dt = clamped_dt / PHYSICS_SUBSTEPS
                 for _ in range(PHYSICS_SUBSTEPS):
                     p1_pool = chalk_pieces if chalk_pieces else [pens[0]]
                     p2_pool = chalk_pieces_p2 if chalk_pieces_p2 else [pens[1]]
@@ -3632,7 +3624,7 @@ def run_game():
                                     term_stats[last_mover]["contacts"] += 1
 
                                 _, imp_mag, contact_pt = resolve_obb_collision(pa, pb)
-                                if imp_mag > 0.04:
+                                if imp_mag > 0.05:
                                     cx, cy = contact_pt
                                     if cx == 0.0 and cy == 0.0:
                                         cx = (pa["body"].position.x + pb["body"].position.x) * 0.5
@@ -3792,10 +3784,13 @@ def run_game():
             if screen_state == "PLAY" and match_winner is None:
                 screen.fill(FLOOR_COLOR)
 
-                fx_overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-                shake_dx, shake_dy = step_and_draw_fx(fx_overlay, comic_bubbles, dt_frame)
-                DESK_RECT = DESK_BASE_RECT.move(int(round(shake_dx)), int(round(shake_dy)))
+                shake_dx, shake_dy = 0.0, 0.0
+                fx_overlay = None
+                if has_active_fx(comic_bubbles):
+                    fx_overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+                    shake_dx, shake_dy = step_and_draw_fx(fx_overlay, comic_bubbles, dt_frame)
 
+                DESK_RECT = DESK_BASE_RECT.move(int(round(shake_dx)), int(round(shake_dy)))
                 draw_desk(screen, surf_spec, chalk_trails)
                 DESK_RECT = DESK_BASE_RECT.copy()
 
@@ -3849,7 +3844,8 @@ def run_game():
                         fall_scale=f_scale,
                     )
 
-                screen.blit(fx_overlay, (0, 0))
+                if fx_overlay is not None:
+                    screen.blit(fx_overlay, (0, 0))
 
                 if dragging and active_flick_pen is not None:
                     body = active_flick_pen["body"]
@@ -3932,7 +3928,7 @@ def run_game():
         if disp is not None:
             dw, dh = disp.get_size()
             if dw > 0 and dh > 0:
-                scaled_surf = pygame.transform.scale(screen, (dw, dh))
+                scaled_surf = pygame.transform.smoothscale(screen, (dw, dh))
                 disp.blit(scaled_surf, (0, 0))
         pygame.display.flip()
 
