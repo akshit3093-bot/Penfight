@@ -300,6 +300,11 @@ CARD_HOVER = (52, 63, 82)
 MAX_PULL = 148
 PHYSICS_SUBSTEPS = 5
 FALL_ANIM_FRAMES = 48
+SUDDEN_DEATH_START_SHOTS = 20
+SUDDEN_DEATH_STEP_X = 52
+SUDDEN_DEATH_STEP_Y = 27
+SUDDEN_DEATH_MIN_W = 240
+SUDDEN_DEATH_MIN_H = 130
 
 
 def _shade_color(color, delta):
@@ -1368,9 +1373,17 @@ def pens_stopped(pens_list):
     return True
 
 
+def get_active_desk_rect():
+    if sudden_death_stage <= 0:
+        return DESK_BASE_RECT
+    shrink_x = min((DESK_BASE_RECT.width - SUDDEN_DEATH_MIN_W) // 2, sudden_death_stage * SUDDEN_DEATH_STEP_X)
+    shrink_y = min((DESK_BASE_RECT.height - SUDDEN_DEATH_MIN_H) // 2, sudden_death_stage * SUDDEN_DEATH_STEP_Y)
+    return DESK_BASE_RECT.inflate(-shrink_x * 2, -shrink_y * 2)
+
+
 def is_off_desk(pen):
     pos = pen["body"].position
-    return not DESK_BASE_RECT.collidepoint(pos.x, pos.y)
+    return not get_active_desk_rect().collidepoint(pos.x, pos.y)
 
 
 def get_grab_point(pen, touch_pos):
@@ -1403,7 +1416,8 @@ def try_safe_rotate_pen(pen, other_pen, delta_rad):
     half_l = pen["eff_length"] * 0.45
     tip1 = body.local_to_world((half_l, 0))
     tip2 = body.local_to_world((-half_l, 0))
-    if not DESK_BASE_RECT.collidepoint(tip1.x, tip1.y) or not DESK_BASE_RECT.collidepoint(tip2.x, tip2.y):
+    cur_desk = get_active_desk_rect()
+    if not cur_desk.collidepoint(tip1.x, tip1.y) or not cur_desk.collidepoint(tip2.x, tip2.y):
         body.angle = old_angle
         return False
 
@@ -1665,9 +1679,10 @@ def simulate_cpu_shot(grab_pt, pull_vec, cap_on_state):
             if not touched and (hit_now or pens_touching(sim_p0, sim_p1, padding=2.0)):
                 touched = True
 
-        if not DESK_BASE_RECT.collidepoint(sim_p0["body"].position.x, sim_p0["body"].position.y):
+        active_desk = get_active_desk_rect()
+        if not active_desk.collidepoint(sim_p0["body"].position.x, sim_p0["body"].position.y):
             p0_out = True
-        if not DESK_BASE_RECT.collidepoint(sim_p1["body"].position.x, sim_p1["body"].position.y):
+        if not active_desk.collidepoint(sim_p1["body"].position.x, sim_p1["body"].position.y):
             p1_out = True
         if p0_out or p1_out:
             break
@@ -1687,21 +1702,22 @@ def simulate_cpu_shot(grab_pt, pull_vec, cap_on_state):
     elif game_mode == "tactical" and shot_count_in_round >= 1:
         score -= 320.0
 
+    active_desk = get_active_desk_rect()
     p0x, p0y = sim_p0["body"].position.x, sim_p0["body"].position.y
     p0_edge_margin = min(
-        p0x - DESK_BASE_RECT.left,
-        DESK_BASE_RECT.right - p0x,
-        p0y - DESK_BASE_RECT.top,
-        DESK_BASE_RECT.bottom - p0y,
+        p0x - active_desk.left,
+        active_desk.right - p0x,
+        p0y - active_desk.top,
+        active_desk.bottom - p0y,
     )
     score += max(0.0, (230.0 - p0_edge_margin)) * 1.65
 
     p1x, p1y = sim_p1["body"].position.x, sim_p1["body"].position.y
     p1_edge_margin = min(
-        p1x - DESK_BASE_RECT.left,
-        DESK_BASE_RECT.right - p1x,
-        p1y - DESK_BASE_RECT.top,
-        DESK_BASE_RECT.bottom - p1y,
+        p1x - active_desk.left,
+        active_desk.right - p1x,
+        p1y - active_desk.top,
+        active_desk.bottom - p1y,
     )
     if p1_edge_margin < 55.0:
         score -= (55.0 - p1_edge_margin) * 4.5
@@ -2608,13 +2624,37 @@ def draw_rules_board(surface, mouse_pos, active_tab, tab_rects, back_rect):
             draw_rules_item_modal(surface, mouse_pos, ALL_ITEMS[rules_selected_item])
 
 
-def _get_cached_desk_surface(surf_spec):
+def _build_jagged_desk_polygon(w, h, stage):
+    if stage <= 0:
+        return None
+    rng = random.Random(700 + stage * 97)
+    pts = []
+    step = 26
+    amp = min(9, 4 + stage)
+    # Top edge (left -> right)
+    for x in range(14, w - 14, step):
+        pts.append((x, rng.randint(1, amp)))
+    # Right edge (top -> bottom)
+    for y in range(14, h - 14, step):
+        pts.append((w - 1 - rng.randint(1, amp), y))
+    # Bottom edge (right -> left)
+    for x in range(w - 14, 14, -step):
+        pts.append((x, h - 1 - rng.randint(1, amp)))
+    # Left edge (bottom -> top)
+    for y in range(h - 14, 14, -step):
+        pts.append((rng.randint(1, amp), y))
+    return pts
+
+
+def _get_cached_desk_surface(surf_spec, desk_w=None, desk_h=None, stage=0):
+    w = int(desk_w if desk_w is not None else DESK_BASE_RECT.width)
+    h = int(desk_h if desk_h is not None else DESK_BASE_RECT.height)
     sid = surf_spec["id"]
-    cached = _DESK_BASE_CACHE.get(sid)
+    cache_key = (sid, w, h, int(stage))
+    cached = _DESK_BASE_CACHE.get(cache_key)
     if cached is not None:
         return cached
 
-    w, h = DESK_BASE_RECT.width, DESK_BASE_RECT.height
     desk_surf = pygame.Surface((w, h), pygame.SRCALPHA)
 
     # Diagonal warm wood gradient matching Reddit's Plane Board
@@ -2632,8 +2672,12 @@ def _get_cached_desk_surface(surf_spec):
             col = _lerp_color(c_left, c_right, x / float(max(1, w - 1)))
             pygame.draw.line(grad_img, col, (x, y), (min(w - 1, x + 3), y))
 
+    jagged_pts = _build_jagged_desk_polygon(w, h, stage)
     mask = pygame.Surface((w, h), pygame.SRCALPHA)
-    pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=16)
+    if jagged_pts:
+        pygame.draw.polygon(mask, (255, 255, 255, 255), jagged_pts)
+    else:
+        pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=16)
     grad_img.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
     desk_surf.blit(grad_img, (0, 0))
 
@@ -2645,59 +2689,89 @@ def _get_cached_desk_surface(surf_spec):
             pygame.draw.line(grain_layer, (255, 245, 225, 24), (12, gy + 2), (w - 12, gy + 2), 1)
 
     if sid == "fresh":
-        for px in (215, 430, 645):
+        for px in (w // 4, w // 2, (w * 3) // 4):
             pygame.draw.line(grain_layer, (112, 75, 42, 34), (px, 10), (px, h - 10), 2)
     elif sid == "laminated":
-        pygame.draw.polygon(grain_layer, (255, 255, 255, 20), [(65, 10), (245, 10), (145, h - 10), (25, h - 10)])
-        pygame.draw.polygon(grain_layer, (255, 255, 255, 12), [(285, 10), (355, 10), (255, h - 10), (185, h - 10)])
+        pygame.draw.polygon(grain_layer, (255, 255, 255, 20), [(65, 10), (min(w - 10, 245), 10), (min(w - 10, 145), h - 10), (25, h - 10)])
+        pygame.draw.polygon(grain_layer, (255, 255, 255, 12), [(min(w - 20, 285), 10), (min(w - 10, 355), 10), (min(w - 10, 255), h - 10), (min(w - 20, 185), h - 10)])
     elif sid == "angled":
-        pygame.draw.rect(grain_layer, (0, 0, 0, 32), (0, h - 76, w, 76))
-        for cx in (140, w // 2, w - 140):
-            for cy in (95, h // 2, h - 95):
+        pygame.draw.rect(grain_layer, (0, 0, 0, 32), (0, max(0, h - 76), w, min(76, h)))
+        for cx in (max(40, w // 6), w // 2, max(60, w - w // 6)):
+            for cy in (max(35, h // 5), h // 2, max(50, h - h // 5)):
                 pygame.draw.lines(grain_layer, (146, 106, 68, 170), False, [(cx - 16, cy - 7), (cx, cy + 8), (cx + 16, cy - 7)], 3)
 
+    # Stress cracks radiating inward from fractured edges during Sudden Death
+    if stage > 0 and jagged_pts:
+        crng = random.Random(1300 + stage * 53)
+        crack_col = _shade_color(surf_spec["border_color"], -26)
+        for idx in range(0, len(jagged_pts), 2):
+            bx, by = jagged_pts[idx]
+            ang_in = math.atan2((h * 0.5) - by, (w * 0.5) - bx) + crng.uniform(-0.45, 0.45)
+            clen = crng.randint(14, 30)
+            mx = bx + math.cos(ang_in) * (clen * 0.55) + crng.uniform(-4, 4)
+            my = by + math.sin(ang_in) * (clen * 0.55) + crng.uniform(-4, 4)
+            ex = bx + math.cos(ang_in) * clen
+            ey = by + math.sin(ang_in) * clen
+            pygame.draw.lines(grain_layer, (*crack_col, 195), False, [(bx, by), (mx, my), (ex, ey)], 2)
+
     inner_mask = pygame.Surface((w, h), pygame.SRCALPHA)
-    pygame.draw.rect(inner_mask, (255, 255, 255, 255), (7, 7, w - 14, h - 14), border_radius=12)
+    if jagged_pts:
+        pygame.draw.polygon(inner_mask, (255, 255, 255, 255), jagged_pts)
+    else:
+        pygame.draw.rect(inner_mask, (255, 255, 255, 255), (7, 7, w - 14, h - 14), border_radius=12)
     grain_layer.blit(inner_mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
     desk_surf.blit(grain_layer, (0, 0))
 
-    # Thick outer frame and inner bevel highlight rim matching Reddit's board
-    pygame.draw.rect(desk_surf, surf_spec["border_color"], (0, 0, w, h), width=8, border_radius=16)
-    rim_layer = pygame.Surface((w, h), pygame.SRCALPHA)
-    pygame.draw.rect(rim_layer, surf_spec["rim_color"], (8, 8, w - 16, h - 16), width=2, border_radius=11)
-    desk_surf.blit(rim_layer, (0, 0))
+    if jagged_pts:
+        splinter_col = _shade_color(surf_spec["desk_lo"], -34)
+        pygame.draw.polygon(desk_surf, splinter_col, jagged_pts, width=7)
+        pygame.draw.polygon(desk_surf, surf_spec["border_color"], jagged_pts, width=3)
+    else:
+        pygame.draw.rect(desk_surf, surf_spec["border_color"], (0, 0, w, h), width=8, border_radius=16)
+        rim_layer = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(rim_layer, surf_spec["rim_color"], (8, 8, w - 16, h - 16), width=2, border_radius=11)
+        desk_surf.blit(rim_layer, (0, 0))
 
-    _DESK_BASE_CACHE[sid] = desk_surf
+    _DESK_BASE_CACHE[cache_key] = desk_surf
     return desk_surf
 
 
 def draw_desk(surface, surf_spec, trails):
+    stage = sudden_death_stage if screen_state == "PLAY" else 0
     # Soft offset drop shadow under desk
     shadow_surf = pygame.Surface((DESK_RECT.width, DESK_RECT.height), pygame.SRCALPHA)
-    pygame.draw.rect(shadow_surf, (0, 0, 0, 82), (0, 0, DESK_RECT.width, DESK_RECT.height), border_radius=18)
+    jagged_pts = _build_jagged_desk_polygon(DESK_RECT.width, DESK_RECT.height, stage)
+    if jagged_pts:
+        pygame.draw.polygon(shadow_surf, (0, 0, 0, 88), jagged_pts)
+    else:
+        pygame.draw.rect(shadow_surf, (0, 0, 0, 82), (0, 0, DESK_RECT.width, DESK_RECT.height), border_radius=18)
     surface.blit(shadow_surf, (DESK_RECT.x + 9, DESK_RECT.y + 14))
 
-    desk_img = _get_cached_desk_surface(surf_spec)
+    desk_img = _get_cached_desk_surface(surf_spec, DESK_RECT.width, DESK_RECT.height, stage=stage)
     surface.blit(desk_img, DESK_RECT.topleft)
 
     if surf_spec["id"] == "worn":
-        dx = DESK_RECT.x - DESK_BASE_RECT.x
-        dy = DESK_RECT.y - DESK_BASE_RECT.y
+        active_rect = get_active_desk_rect() if screen_state == "PLAY" else DESK_BASE_RECT
+        dx = DESK_RECT.x - active_rect.x
+        dy = DESK_RECT.y - active_rect.y
         for h in WORN_HAZARDS:
             hpos = (h["pos"][0] + dx, h["pos"][1] + dy)
-            if h["kind"] == "deadzone":
-                draw_rotated_ellipse(surface, (92, 66, 44), (66, 46, 28), hpos, h["rx"], h["ry"], h["angle"])
-                draw_rotated_ellipse(surface, (76, 54, 35), None, hpos, int(h["rx"] * 0.72), int(h["ry"] * 0.72), h["angle"])
-                dz_lbl = small_font.render("DEAD ZONE", True, (168, 136, 102))
-                surface.blit(dz_lbl, dz_lbl.get_rect(center=hpos))
-            elif h["kind"] == "streak":
-                draw_rotated_ellipse(surface, (122, 92, 62), (102, 74, 48), hpos, h["rx"], h["ry"], h["angle"])
-            else:
-                draw_rotated_ellipse(surface, (136, 104, 72), (114, 84, 56), hpos, h["rx"], h["ry"], h["angle"])
+            if active_rect.collidepoint(h["pos"][0], h["pos"][1]):
+                if h["kind"] == "deadzone":
+                    draw_rotated_ellipse(surface, (92, 66, 44), (66, 46, 28), hpos, h["rx"], h["ry"], h["angle"])
+                    draw_rotated_ellipse(surface, (76, 54, 35), None, hpos, int(h["rx"] * 0.72), int(h["ry"] * 0.72), h["angle"])
+                    dz_lbl = small_font.render("DEAD ZONE", True, (168, 136, 102))
+                    surface.blit(dz_lbl, dz_lbl.get_rect(center=hpos))
+                elif h["kind"] == "streak":
+                    draw_rotated_ellipse(surface, (122, 92, 62), (102, 74, 48), hpos, h["rx"], h["ry"], h["angle"])
+                else:
+                    draw_rotated_ellipse(surface, (136, 104, 72), (114, 84, 56), hpos, h["rx"], h["ry"], h["angle"])
 
-    # Crisp white chalk trails on the board
+    # Crisp white chalk trails inside the remaining intact desk
+    clip_rect = DESK_RECT.inflate(-10, -10)
     for dot in trails:
-        pygame.draw.circle(surface, (255, 250, 240), (int(dot[0]), int(dot[1])), 4)
+        if clip_rect.collidepoint(dot[0], dot[1]):
+            pygame.draw.circle(surface, (255, 250, 240), (int(dot[0]), int(dot[1])), 4)
 
 
 def draw_pencil_boxes(surface, mouse_pos, picking_player, open_box_player_idx):
@@ -3006,6 +3080,40 @@ shot_count_in_round = 0
 pen_touched_this_shot = False
 active_boost_player = None
 boost_notice = ""
+sudden_death_stage = 0
+
+
+def trigger_sudden_death_edge_break(surf_spec):
+    global sudden_death_stage
+    prev_rect = get_active_desk_rect()
+    if prev_rect.width <= SUDDEN_DEATH_MIN_W and prev_rect.height <= SUDDEN_DEATH_MIN_H:
+        return False
+
+    sudden_death_stage += 1
+    new_rect = get_active_desk_rect()
+    if new_rect == prev_rect:
+        return False
+
+    wood_cols = [
+        surf_spec["desk_color"],
+        surf_spec["desk_lo"],
+        surf_spec["border_color"],
+        _shade_color(surf_spec["desk_color"], -22),
+    ]
+    # Spawn wood splinters along the four broken border strips
+    for x in range(prev_rect.left + 16, prev_rect.right - 16, 48):
+        fx_burst(x, (prev_rect.top + new_rect.top) * 0.5, 3, random.choice(wood_cols), spd=175.0)
+        fx_burst(x, (prev_rect.bottom + new_rect.bottom) * 0.5, 3, random.choice(wood_cols), spd=175.0)
+    for y in range(new_rect.top + 16, new_rect.bottom - 16, 48):
+        fx_burst((prev_rect.left + new_rect.left) * 0.5, y, 3, random.choice(wood_cols), spd=175.0)
+        fx_burst((prev_rect.right + new_rect.right) * 0.5, y, 3, random.choice(wood_cols), spd=175.0)
+
+    fx_state["shake"] = max(fx_state["shake"], 9.5)
+    if sudden_death_stage == 1:
+        fx_floater("SUDDEN DEATH! DESK BREAKING!", WIDTH // 2, new_rect.top - 18, (255, 115, 95))
+    else:
+        fx_floater(f"DESK CRUMBLES! (STAGE {sudden_death_stage})", WIDTH // 2, new_rect.top - 18, (255, 155, 105))
+    return True
 
 
 def _duster_path_pos(t):
@@ -3135,6 +3243,7 @@ def begin_match():
     boost_notice = ""
     cpu_think_timer = 0
     cpu_planned_shot = None
+    sudden_death_stage = 0
     screen_state = "SELECT"
 
 
@@ -3169,6 +3278,7 @@ def launch_round():
     fx_state["shake"] = 0.0
     active_flick_dist = {0: 0.0, 1: 0.0}
     shot_count_in_round = 0
+    sudden_death_stage = 0
     pen_touched_this_shot = False
     active_boost_player = None
     boost_notice = ""
@@ -3344,7 +3454,7 @@ def run_game():
     global open_box_player, dragging, grab_local, active_flick_pen, falling_timer
     global chalk_pieces, chalk_pieces_p2, active_boost_player, boost_notice
     global cpu_think_timer, cpu_planned_shot, pen_touched_this_shot, reset_confirm_armed, rules_selected_item
-    global DESK_RECT
+    global DESK_RECT, sudden_death_stage
 
     saw_finger_event = False
     mouse_pos = (WIDTH // 2, HEIGHT // 2)
@@ -3864,13 +3974,79 @@ def run_game():
                     if falling_timer == 0:
                         resolve_round_outcome()
 
-                elif was_moving and pens_stopped(get_all_active_pens()) and game_mode == "tactical":
-                    if shot_count_in_round >= 2 and not pen_touched_this_shot:
+                elif was_moving and pens_stopped(get_all_active_pens()):
+                    if game_mode == "tactical" and shot_count_in_round >= 2 and not pen_touched_this_shot:
                         active_boost_player = turn
                         b_spec = pens[turn]["spec"]
                         b_label = "Player 1" if turn == 0 else get_p2_name()
                         boost_notice = f"NO CONTACT! {b_label} gets {b_spec['boost_desc']}"
-                        fx_floater(f"WHIFF! {b_label} BOOSTED", WIDTH // 2, DESK_BASE_RECT.top + 38, (255, 210, 74))
+                        fx_floater(f"WHIFF! {b_label} BOOSTED", WIDTH // 2, get_active_desk_rect().top + 38, (255, 210, 74))
+
+                    if shot_count_in_round >= SUDDEN_DEATH_START_SHOTS and (shot_count_in_round - SUDDEN_DEATH_START_SHOTS) % 2 == 0:
+                        trigger_sudden_death_edge_break(surf_spec)
+                        # Immediately check if any active pen is now stranded over the broken edge
+                        sd_out_p1 = False
+                        sd_out_p2 = False
+                        if chalk_pieces:
+                            for cp in chalk_pieces:
+                                if not cp.get("out", False) and is_off_desk(cp):
+                                    cp["out"] = True
+                                    fx_on_knock(cp)
+                                    any_left = any(not other.get("out", False) for other in chalk_pieces)
+                                    comic_bubbles.append(
+                                        create_comic_ringout_bubble(
+                                            (cp["body"].position.x, cp["body"].position.y),
+                                            is_self_out=False,
+                                            is_half_chalk=any_left,
+                                        )
+                                    )
+                            if all(cp.get("out", False) for cp in chalk_pieces) and not out_flags[0]:
+                                out_flags[0] = True
+                                sd_out_p1 = True
+                        elif not out_flags[0] and is_off_desk(pens[0]):
+                            out_flags[0] = True
+                            sd_out_p1 = True
+                            fx_on_knock(pens[0])
+
+                        if chalk_pieces_p2:
+                            for cp in chalk_pieces_p2:
+                                if not cp.get("out", False) and is_off_desk(cp):
+                                    cp["out"] = True
+                                    fx_on_knock(cp)
+                                    any_left = any(not other.get("out", False) for other in chalk_pieces_p2)
+                                    comic_bubbles.append(
+                                        create_comic_ringout_bubble(
+                                            (cp["body"].position.x, cp["body"].position.y),
+                                            is_self_out=False,
+                                            is_half_chalk=any_left,
+                                        )
+                                    )
+                            if all(cp.get("out", False) for cp in chalk_pieces_p2) and not out_flags[1]:
+                                out_flags[1] = True
+                                sd_out_p2 = True
+                        elif not out_flags[1] and is_off_desk(pens[1]):
+                            out_flags[1] = True
+                            sd_out_p2 = True
+                            fx_on_knock(pens[1])
+
+                        if sd_out_p1 or sd_out_p2:
+                            p1_pos = (
+                                (chalk_pieces[-1]["body"].position.x, chalk_pieces[-1]["body"].position.y)
+                                if chalk_pieces else (pens[0]["body"].position.x, pens[0]["body"].position.y)
+                            )
+                            p2_pos = (
+                                (chalk_pieces_p2[-1]["body"].position.x, chalk_pieces_p2[-1]["body"].position.y)
+                                if chalk_pieces_p2 else (pens[1]["body"].position.x, pens[1]["body"].position.y)
+                            )
+                            if sd_out_p1 and sd_out_p2:
+                                mid_out = ((p1_pos[0] + p2_pos[0]) * 0.5, (p1_pos[1] + p2_pos[1]) * 0.5)
+                                comic_bubbles.append(create_comic_ringout_bubble(mid_out, is_double_out=True))
+                            elif sd_out_p1:
+                                comic_bubbles.append(create_comic_ringout_bubble(p1_pos, is_self_out=False))
+                            elif sd_out_p2:
+                                comic_bubbles.append(create_comic_ringout_bubble(p2_pos, is_self_out=False))
+                            if falling_timer == 0:
+                                falling_timer = FALL_ANIM_FRAMES
 
                 if screen_state == "PLAY" and falling_timer == 0 and match_winner is None and pens_stopped(get_all_active_pens()) and is_cpu_turn():
                     if cpu_think_timer == 0:
@@ -3895,7 +4071,8 @@ def run_game():
                     shake_dx = (random.random() - 0.5) * fx_state["shake"]
                     shake_dy = (random.random() - 0.5) * fx_state["shake"]
 
-                DESK_RECT = DESK_BASE_RECT.move(int(round(shake_dx)), int(round(shake_dy)))
+                active_desk_rect = get_active_desk_rect()
+                DESK_RECT = active_desk_rect.move(int(round(shake_dx)), int(round(shake_dy)))
                 draw_desk(screen, surf_spec, chalk_trails)
                 DESK_RECT = DESK_BASE_RECT.copy()
 
@@ -3992,6 +4169,10 @@ def run_game():
                 if falling_timer == 0:
                     draw_touch_button(screen, MENU_BTN_RECT, "MENU", CARD_BG, (95, 105, 125))
                     active_pen = active_flick_pen if active_flick_pen is not None else pens[turn]
+
+                    if sudden_death_stage > 0:
+                        sd_tag = small_font.render(f"SUDDEN DEATH • DESK BREAKING (STAGE {sudden_death_stage})", True, (255, 130, 105))
+                        screen.blit(sd_tag, sd_tag.get_rect(center=(WIDTH // 2, 114)))
 
                     if pens_stopped(all_active_now) and not is_cpu_turn():
                         extra_hint = " (Tap half to switch)" if len(turn_pieces) > 1 else ""
