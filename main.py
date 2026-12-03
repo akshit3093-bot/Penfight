@@ -293,9 +293,9 @@ small_font = make_font(21)
 DESK_BASE_RECT = pygame.Rect(210, 145, 860, 445)
 DESK_RECT = pygame.Rect(210, 145, 860, 445)
 
-FLOOR_COLOR = (28, 31, 39)
-CARD_BG = (44, 48, 60)
-CARD_HOVER = (62, 68, 84)
+FLOOR_COLOR = (23, 30, 42)
+CARD_BG = (36, 44, 58)
+CARD_HOVER = (52, 63, 82)
 
 MAX_PULL = 148
 PHYSICS_SUBSTEPS = 5
@@ -308,6 +308,40 @@ def _shade_color(color, delta):
         max(0, min(255, int(color[1] + delta))),
         max(0, min(255, int(color[2] + delta))),
     )
+
+
+def _lerp_color(c1, c2, t):
+    t = max(0.0, min(1.0, float(t)))
+    return (
+        int(c1[0] + (c2[0] - c1[0]) * t),
+        int(c1[1] + (c2[1] - c1[1]) * t),
+        int(c1[2] + (c2[2] - c1[2]) * t),
+    )
+
+
+def _make_vertical_gradient(w, h, top_col, mid_col, bot_col):
+    surf = pygame.Surface((max(1, w), max(1, h)), pygame.SRCALPHA)
+    for y in range(h):
+        t = y / float(max(1, h - 1))
+        if t < 0.48:
+            col = _lerp_color(top_col, mid_col, t / 0.48)
+        else:
+            col = _lerp_color(mid_col, bot_col, (t - 0.48) / 0.52)
+        pygame.draw.line(surf, col, (0, y), (w - 1, y))
+    return surf
+
+
+def _build_floor_gradient():
+    surf = pygame.Surface((WIDTH, HEIGHT))
+    top_c = (28, 36, 48)
+    bot_c = (17, 24, 33)
+    for y in range(HEIGHT):
+        col = _lerp_color(top_c, bot_c, y / float(max(1, HEIGHT - 1)))
+        pygame.draw.line(surf, col, (0, y), (WIDTH - 1, y))
+    return surf
+
+
+FLOOR_BG_SURF = _build_floor_gradient()
 
 
 # --- Pure-Python 2D Rigid-Body Engine ---
@@ -663,9 +697,12 @@ SURFACES = [
         "name": "Fresh Hard Desk",
         "tagline": "Balanced classic wood",
         "desc": "Smooth friction and clean bounces.",
-        "desk_color": (198, 158, 110),
-        "grain_color": (182, 140, 92),
-        "border_color": (118, 82, 46),
+        "desk_color": (198, 156, 109),
+        "desk_hi": (215, 181, 139),
+        "desk_lo": (185, 139, 94),
+        "grain_color": (112, 75, 42, 46),
+        "border_color": (121, 83, 49),
+        "rim_color": (255, 235, 202, 115),
         "drag_offset": 0.0,
         "slope_pull": 0.0,
     },
@@ -675,8 +712,11 @@ SURFACES = [
         "tagline": "Streaks & Dead Zone",
         "desc": "Streaks deflect shots; gouge traps pens!",
         "desk_color": (168, 132, 92),
-        "grain_color": (146, 112, 76),
+        "desk_hi": (186, 148, 106),
+        "desk_lo": (146, 112, 76),
+        "grain_color": (92, 62, 36, 52),
         "border_color": (98, 68, 42),
+        "rim_color": (235, 210, 175, 95),
         "drag_offset": -0.004,
         "slope_pull": 0.0,
     },
@@ -686,8 +726,11 @@ SURFACES = [
         "tagline": "Slick dark slate gloss",
         "desc": "Pens glide far & spin longer!",
         "desk_color": (52, 66, 78),
-        "grain_color": (68, 86, 102),
+        "desk_hi": (66, 84, 98),
+        "desk_lo": (38, 50, 60),
+        "grain_color": (90, 115, 136, 40),
         "border_color": (28, 36, 44),
+        "rim_color": (160, 195, 225, 95),
         "drag_offset": 0.016,
         "slope_pull": 0.0,
     },
@@ -697,8 +740,11 @@ SURFACES = [
         "tagline": "Bottom-edge incline",
         "desc": "Curves shots toward bottom edge & stops cleanly.",
         "desk_color": (188, 146, 102),
-        "grain_color": (170, 128, 86),
+        "desk_hi": (206, 166, 122),
+        "desk_lo": (166, 124, 82),
+        "grain_color": (106, 70, 38, 46),
         "border_color": (112, 76, 44),
+        "rim_color": (250, 228, 192, 105),
         "drag_offset": -0.003,
         "slope_pull": 58.0,
     },
@@ -749,8 +795,8 @@ OPPONENT_OPTIONS = [
 
 SERIES_OPTIONS = [3, 5, 7, 9, 11]
 
-P1_THEME = {"primary": (35, 110, 230), "accent": (140, 195, 255), "box_bg": (28, 52, 92), "label": "Player 1"}
-P2_THEME = {"primary": (225, 55, 55), "accent": (255, 165, 165), "box_bg": (88, 32, 36), "label": "Player 2"}
+P1_THEME = {"primary": (40, 120, 223), "accent": (166, 210, 255), "box_bg": (26, 46, 78), "label": "Player 1"}
+P2_THEME = {"primary": (216, 61, 61), "accent": (255, 170, 170), "box_bg": (76, 28, 34), "label": "Player 2"}
 
 BOX_W, BOX_H = 210, 68
 P1_BOX_RECT = pygame.Rect(16, 44, BOX_W, BOX_H)
@@ -949,7 +995,6 @@ def toggle_pen_cap(pen):
 
 
 def toggle_compass_pencil(pen):
-    """One-way removal: once the pencil is taken off the compass, it stays off."""
     if not pen or not isinstance(pen, dict):
         return False
     spec = pen.get("spec") or {}
@@ -1083,7 +1128,63 @@ def setup_koth_round(winner_idx, winner_pen_data, new_loser_spec):
     return [p1, p2]
 
 
+# --- Pre-baked 2.5D Shaded Pen & Desk Cache ---
 _PEN_BASE_CACHE = {}
+_DESK_BASE_CACHE = {}
+
+CAPART_PALETTE = {
+    "045_fine": {
+        "top": (145, 197, 255),
+        "mid": (40, 120, 223),
+        "bot": (22, 74, 156),
+        "cap": (231, 237, 245),
+        "cap_l": 24,
+        "nib": (200, 212, 228),
+        "thin": 2,
+    },
+    "perm_marker": {
+        "top": (255, 136, 136),
+        "mid": (216, 61, 61),
+        "bot": (142, 23, 32),
+        "cap": (220, 226, 233),
+        "cap_l": 23,
+        "nib": (43, 47, 54),
+        "thin": 0,
+        "band": (240, 200, 79),
+    },
+    "rubber_grip": {
+        "top": (118, 217, 189),
+        "mid": (22, 134, 110),
+        "bot": (7, 91, 73),
+        "cap": (232, 237, 242),
+        "cap_l": 23,
+        "nib": (200, 212, 228),
+        "thin": 0,
+        "grip": True,
+    },
+    "highlighter": {
+        "top": (255, 242, 123),
+        "mid": (216, 165, 29),
+        "bot": (181, 138, 0),
+        "cap": (231, 237, 244),
+        "cap_l": 24,
+        "nib": (255, 247, 176),
+        "thin": 0,
+        "chisel": True,
+    },
+}
+
+
+def _draw_shaded_rrect(target, x, y, w, h, radius, grad_surf, stroke_col=(38, 49, 61), stroke_w=2):
+    w = max(2, int(w))
+    h = max(2, int(h))
+    mask = pygame.Surface((w, h), pygame.SRCALPHA)
+    pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=radius)
+    piece = pygame.transform.smoothscale(grad_surf, (w, h))
+    piece.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    target.blit(piece, (int(x), int(y)))
+    if stroke_col and stroke_w > 0:
+        pygame.draw.rect(target, stroke_col, (int(x), int(y), w, h), width=stroke_w, border_radius=radius)
 
 
 def _build_hires_pen_surface(spec, primary_color, accent_color, cap_on=True, pencil_on=True, is_split_half=False):
@@ -1093,167 +1194,121 @@ def _build_hires_pen_surface(spec, primary_color, accent_color, cap_on=True, pen
     s = SUPERSAMPLE
     l = max(16, base_l * s)
     t = max(8, base_t * s)
-    surf = pygame.Surface((l, t), pygame.SRCALPHA)
+
+    pad = 8 * s
+    surf = pygame.Surface((l + pad * 2, t + pad * 2), pygame.SRCALPHA)
+    ox, oy = pad, pad
     pid = spec.get("id", "045_fine")
+    stroke_col = (38, 49, 61)
+    sw = max(2, int(1.5 * s))
 
-    hi_col = _shade_color(primary_color, 45)
-    lo_col = _shade_color(primary_color, -45)
-    acc_hi = _shade_color(accent_color, 35)
+    if pid in CAPART_PALETTE:
+        art = CAPART_PALETTE[pid]
+        grad = _make_vertical_gradient(16, max(8, t), art["top"], art["mid"], art["bot"])
+        th = art["thin"] * s
+        cap_l = art["cap_l"] * s
+        body_w = (l - (cap_l - 7 * s)) if cap_on else (l - 7 * s)
+        body_h = max(4 * s, t - th * 2)
 
-    if pid == "045_fine":
+        _draw_shaded_rrect(surf, ox, oy + th, body_w, body_h, 6 * s, grad, stroke_col=stroke_col, stroke_w=sw)
+        hi_w = max(10 * s, body_w - 26 * s)
+        pygame.draw.rect(surf, (255, 255, 255, 92), (ox + 6 * s, oy + th + 3 * s, hi_w, max(2, 2 * s)), border_radius=s)
+
+        if art.get("grip"):
+            g0 = ox + (l // 2 - 55 * s if cap_on else l // 2 - 40 * s)
+            gw = 31 * s
+            pygame.draw.rect(surf, (37, 42, 49), (g0, oy - s, gw, t + 2 * s), border_radius=3 * s)
+            for gx in range(int(g0 + 4 * s), int(g0 + 28 * s), max(3, 5 * s)):
+                pygame.draw.line(surf, (125, 135, 145), (gx, oy + 2 * s), (gx, oy + t - 2 * s), max(1, int(1.4 * s)))
+
         if cap_on:
-            cap_w = min(32 * s, max(6 * s, l // 4))
-            body_w = max(4 * s, l - cap_w)
-            pygame.draw.rect(surf, primary_color, (0, 1 * s, body_w, max(2 * s, t - 2 * s)), border_radius=4 * s)
-            pygame.draw.rect(surf, hi_col, (2 * s, 2 * s, max(2 * s, body_w - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-            pygame.draw.rect(surf, lo_col, (2 * s, max(2 * s, t - 4 * s), max(2 * s, body_w - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-            pygame.draw.rect(surf, acc_hi, (14 * s, t // 2 - 2 * s, max(2 * s, body_w - 22 * s), 4 * s), border_radius=2 * s)
-            pygame.draw.rect(surf, (238, 242, 250), (l - cap_w, 0, cap_w, t), border_radius=4 * s)
-            pygame.draw.rect(surf, primary_color, (l - cap_w + 3 * s, 2 * s, max(4 * s, cap_w - 8 * s), 4 * s), border_radius=2 * s)
-            pygame.draw.rect(surf, (150, 158, 172), (l - cap_w, 0, cap_w, t), width=max(1, s // 2), border_radius=4 * s)
+            cap_x = ox + l - cap_l
+            pygame.draw.rect(surf, art["cap"], (cap_x, oy - s, cap_l, t + 2 * s), border_radius=5 * s)
+            pygame.draw.rect(surf, stroke_col, (cap_x, oy - s, cap_l, t + 2 * s), width=max(1, int(1.2 * s)), border_radius=5 * s)
+            pygame.draw.rect(surf, (139, 151, 168), (cap_x + 4 * s, oy + 2 * s, max(4 * s, cap_l - 10 * s), max(2, 2 * s)), border_radius=s)
+            if "band" in art:
+                pygame.draw.rect(surf, art["band"], (cap_x - 7 * s, oy + s, 7 * s, max(2 * s, t - 2 * s)))
         else:
-            tip_w = min(20 * s, max(6 * s, l // 5))
-            body_w = max(4 * s, l - tip_w)
-            pygame.draw.rect(surf, primary_color, (0, 1 * s, body_w, max(2 * s, t - 2 * s)), border_radius=4 * s)
-            pygame.draw.rect(surf, hi_col, (2 * s, 2 * s, max(2 * s, body_w - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-            pygame.draw.rect(surf, acc_hi, (14 * s, t // 2 - 2 * s, max(2 * s, body_w - 22 * s), 4 * s), border_radius=2 * s)
-            pygame.draw.polygon(surf, (224, 230, 238), [(l - tip_w, 1 * s), (l, t // 2), (l - tip_w, t - 1 * s)])
-            pygame.draw.polygon(surf, (130, 138, 152), [(l - tip_w, 1 * s), (l, t // 2), (l - tip_w, t - 1 * s)], width=max(1, s // 2))
+            tx = ox + l - 7 * s
+            if art.get("chisel"):
+                pts = [
+                    (tx, oy + 3 * s),
+                    (ox + l + s, oy + 7 * s),
+                    (ox + l + s, oy + t - 7 * s),
+                    (tx, oy + t - 3 * s),
+                ]
+            else:
+                mid_y = oy + t // 2
+                pts = [
+                    (tx, oy + th + 2 * s),
+                    (ox + l + 3 * s, mid_y - max(1, int(1.5 * s))),
+                    (ox + l + 3 * s, mid_y + max(1, int(1.5 * s))),
+                    (tx, oy + t - th - 2 * s),
+                ]
+            pygame.draw.polygon(surf, art["nib"], pts)
+            pygame.draw.polygon(surf, stroke_col, pts, width=max(1, s))
 
-    elif pid == "perm_marker":
-        if cap_on:
-            cap_w = min(34 * s, max(6 * s, l // 4))
-            body_w = max(4 * s, l - cap_w - 1 * s)
-            pygame.draw.rect(surf, primary_color, (0, 0, body_w, t), border_radius=4 * s)
-            pygame.draw.rect(surf, hi_col, (2 * s, 2 * s, max(2 * s, body_w - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-            pygame.draw.rect(surf, lo_col, (2 * s, max(2 * s, t - 5 * s), max(2 * s, body_w - 4 * s), max(1 * s, t // 5)), border_radius=2 * s)
-            pygame.draw.rect(surf, (230, 195, 78), (max(0, l - cap_w - 6 * s), 0, max(2 * s, 6 * s), t))
-            pygame.draw.rect(surf, (218, 224, 232), (l - cap_w, 0, cap_w, t), border_radius=4 * s)
-            pygame.draw.rect(surf, (230, 195, 78), (max(0, l - 26 * s), 2 * s, max(4 * s, 18 * s), max(2 * s, 4 * s)), border_radius=2 * s)
-        else:
-            nib_w = min(20 * s, max(6 * s, l // 5))
-            body_w = max(4 * s, l - nib_w)
-            pygame.draw.rect(surf, primary_color, (0, 0, body_w, t), border_radius=4 * s)
-            pygame.draw.rect(surf, hi_col, (2 * s, 2 * s, max(2 * s, body_w - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-            pygame.draw.rect(surf, (230, 195, 78), (max(0, l - nib_w - 6 * s), 0, max(2 * s, 6 * s), t))
-            pygame.draw.polygon(surf, (28, 30, 36), [(l - nib_w, 3 * s), (l, 2 * s), (l, max(3 * s, t - 3 * s)), (l - nib_w, max(3 * s, t - 3 * s))])
-
-    elif pid == "rubber_grip":
-        grip_w = min(32 * s, max(6 * s, l // 4))
-        if cap_on:
-            cap_w = min(28 * s, max(6 * s, l // 4))
-            body_w = max(4 * s, l - cap_w)
-            pygame.draw.rect(surf, primary_color, (0, 0, body_w, t), border_radius=5 * s)
-            pygame.draw.rect(surf, hi_col, (2 * s, 2 * s, max(2 * s, body_w - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-            pygame.draw.rect(surf, (224, 226, 230), (0, max(1 * s, 3 * s), max(3 * s, 10 * s), max(2 * s, t - 6 * s)), border_radius=2 * s)
-            grip_x = max(2 * s, l - cap_w - grip_w)
-            pygame.draw.rect(surf, (34, 37, 44), (grip_x, 0, grip_w, t), border_radius=2 * s)
-            for gx in range(grip_x + 4 * s, max(grip_x + 5 * s, grip_x + grip_w - 2 * s), max(2, 7 * s)):
-                pygame.draw.line(surf, (62, 66, 76), (gx, 2 * s), (gx, max(2 * s, t - 2 * s)), max(1, s))
-            pygame.draw.rect(surf, (228, 232, 240), (l - cap_w, 1 * s, cap_w, max(2 * s, t - 2 * s)), border_radius=4 * s)
-        else:
-            tip_w = min(20 * s, max(6 * s, l // 5))
-            body_w = max(4 * s, l - tip_w)
-            pygame.draw.rect(surf, primary_color, (0, 0, body_w, t), border_radius=5 * s)
-            pygame.draw.rect(surf, hi_col, (2 * s, 2 * s, max(2 * s, body_w - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-            grip_x = max(2 * s, l - tip_w - grip_w)
-            pygame.draw.rect(surf, (34, 37, 44), (grip_x, 0, grip_w, t), border_radius=2 * s)
-            for gx in range(grip_x + 4 * s, max(grip_x + 5 * s, grip_x + grip_w - 2 * s), max(2, 7 * s)):
-                pygame.draw.line(surf, acc_hi, (gx, 2 * s), (gx, max(2 * s, t - 2 * s)), max(2, s))
-            pygame.draw.polygon(surf, (238, 242, 248), [(l - tip_w, 1 * s), (l, t // 2), (l - tip_w, max(1 * s, t - 1 * s))])
-
-    elif pid == "highlighter":
-        if cap_on:
-            cap_w = min(30 * s, max(6 * s, l // 4))
-            body_w = max(4 * s, l - cap_w)
-            pygame.draw.rect(surf, primary_color, (0, 0, body_w, t), border_radius=6 * s)
-            pygame.draw.rect(surf, hi_col, (2 * s, 2 * s, max(2 * s, body_w - 4 * s), max(1 * s, t // 5)), border_radius=3 * s)
-            pygame.draw.rect(surf, acc_hi, (10 * s, max(2 * s, 5 * s), max(4 * s, l - 46 * s), max(2 * s, t - 10 * s)), border_radius=4 * s)
-            pygame.draw.rect(surf, (242, 244, 248), (l - cap_w, 1 * s, cap_w, max(2 * s, t - 2 * s)), border_radius=5 * s)
-        else:
-            nib_w = min(18 * s, max(6 * s, l // 5))
-            body_w = max(4 * s, l - nib_w)
-            pygame.draw.rect(surf, primary_color, (0, 0, body_w, t), border_radius=6 * s)
-            pygame.draw.rect(surf, acc_hi, (10 * s, max(2 * s, 5 * s), max(4 * s, l - nib_w - 18 * s), max(2 * s, t - 10 * s)), border_radius=4 * s)
-            pygame.draw.polygon(surf, acc_hi, [(l - nib_w, 3 * s), (l, 2 * s), (l, max(4 * s, t - 4 * s)), (l - nib_w, max(3 * s, t - 3 * s))])
+        # Team color ring near barrel back so P1/P2 identity is unmistakable
+        ring_x = ox + 12 * s
+        pygame.draw.rect(surf, primary_color, (ring_x, oy + th + s, 7 * s, max(2 * s, body_h - 2 * s)), border_radius=2 * s)
 
     elif pid == "compass":
-        head_x = 18 * s
-        mid_y = t // 2
-        arm_start_x = 24 * s
-        tip_x = max(arm_start_x + 8 * s, l - 4 * s)
+        cx0 = ox + int(l * 0.16)
+        cy0 = oy + t // 2
+        arm1_end = (ox + int(l * 0.87), oy + int(t * 0.18))
+        arm2_end = (ox + int(l * 0.88), oy + int(t * 0.84))
 
-        pygame.draw.rect(surf, (158, 168, 182), (2 * s, max(2 * s, mid_y - 4 * s), 12 * s, max(4 * s, 8 * s)), border_radius=3 * s)
-        pygame.draw.circle(surf, (176, 186, 200), (head_x, mid_y), max(6 * s, t // 2 - 1 * s))
-        pygame.draw.circle(surf, (112, 122, 136), (head_x, mid_y), max(6 * s, t // 2 - 1 * s), width=max(1, s))
-        for ry in range(max(3 * s, mid_y - 8 * s), max(4 * s, min(t - 2 * s, mid_y + 9 * s)), max(2, 3 * s)):
-            pygame.draw.line(surf, (82, 90, 102), (head_x - 4 * s, ry), (head_x + 4 * s, ry), max(1, s // 2))
-        pygame.draw.circle(surf, (232, 238, 246), (head_x, mid_y), max(2 * s, 3 * s))
+        pygame.draw.line(surf, (157, 169, 185), (cx0, cy0), arm1_end, max(4, 9 * s))
+        pygame.draw.line(surf, (225, 230, 238), (cx0, cy0), arm2_end, max(3, 5 * s))
 
-        needle_y = max(3 * s, mid_y - (t // 3))
-        pygame.draw.polygon(surf, (198, 208, 220), [
-            (arm_start_x, max(2 * s, mid_y - 2 * s)),
-            (max(arm_start_x + 4 * s, l - 22 * s), max(2 * s, needle_y - 2 * s)),
-            (tip_x, needle_y),
-            (max(arm_start_x + 4 * s, l - 22 * s), max(3 * s, needle_y + 3 * s)),
-            (arm_start_x, min(t - 2 * s, mid_y + 2 * s)),
-        ])
-        pygame.draw.line(surf, (95, 105, 120), (arm_start_x, mid_y), (tip_x, needle_y), max(1, s))
+        pygame.draw.circle(surf, (101, 115, 134), (cx0, cy0), 11 * s)
+        pygame.draw.circle(surf, primary_color, (cx0, cy0), 7 * s)
+        pygame.draw.circle(surf, (217, 224, 233), (cx0, cy0), 4 * s)
 
-        leg_y = max(4 * s, min(t - 3 * s, mid_y + (t // 3)))
+        pygame.draw.line(surf, (52, 62, 76), arm1_end, (ox + int(l * 0.96), oy + int(t * 0.07)), max(2, 2 * s))
+        pygame.draw.line(surf, (52, 62, 76), arm2_end, (ox + int(l * 0.98), oy + int(t * 0.96)), max(2, 2 * s))
+
         if pencil_on:
-            clamp_x = max(arm_start_x + 6 * s, int(l * 0.56))
-            pygame.draw.polygon(surf, (186, 196, 210), [
-                (arm_start_x, mid_y),
-                (clamp_x, max(2 * s, leg_y - 3 * s)),
-                (clamp_x, min(t - 2 * s, leg_y + 3 * s)),
-            ])
-            pygame.draw.rect(surf, (214, 176, 66), (clamp_x - 3 * s, max(2 * s, leg_y - 4 * s), 9 * s, 8 * s), border_radius=2 * s)
-            pencil_end_x = max(clamp_x + 8 * s, l - 14 * s)
-            pygame.draw.rect(surf, (242, 194, 54), (clamp_x + 5 * s, max(2 * s, leg_y - 3 * s), max(6 * s, pencil_end_x - clamp_x - 5 * s), 6 * s), border_radius=1 * s)
-            pygame.draw.line(surf, primary_color, (clamp_x + 7 * s, leg_y), (pencil_end_x, leg_y), max(1, s))
-            pygame.draw.polygon(surf, (238, 210, 168), [
-                (pencil_end_x, max(2 * s, leg_y - 3 * s)),
-                (max(pencil_end_x + 2 * s, l - 5 * s), leg_y),
-                (pencil_end_x, min(t - 2 * s, leg_y + 3 * s)),
-            ])
-            pygame.draw.polygon(surf, (36, 40, 46), [
-                (max(pencil_end_x + 1 * s, l - 8 * s), max(2 * s, leg_y - 1 * s)),
-                (tip_x, leg_y),
-                (max(pencil_end_x + 1 * s, l - 8 * s), min(t - 2 * s, leg_y + 1 * s)),
-            ])
-        else:
-            pygame.draw.polygon(surf, (176, 186, 200), [
-                (arm_start_x, mid_y),
-                (max(arm_start_x + 4 * s, l - 20 * s), max(2 * s, leg_y - 2 * s)),
-                (tip_x, leg_y),
-                (max(arm_start_x + 4 * s, l - 20 * s), min(t - 2 * s, leg_y + 2 * s)),
-            ])
-            pygame.draw.line(surf, acc_hi, (arm_start_x + 4 * s, mid_y + 1 * s), (max(arm_start_x + 6 * s, tip_x - 4 * s), leg_y), max(1, s))
+            p_start = (ox + l // 2, oy + int(t * 0.74))
+            p_end = (ox + int(l * 0.92), oy + int(t * 0.84))
+            pygame.draw.line(surf, (214, 165, 44), p_start, p_end, max(3, 5 * s))
+            pygame.draw.circle(surf, primary_color, p_start, max(2, 3 * s))
 
     elif pid == "chalk":
-        pygame.draw.rect(surf, (244, 246, 250), (0, 0, l, t), border_radius=5 * s)
-        pygame.draw.rect(surf, (252, 253, 255), (2 * s, 2 * s, max(4 * s, l - 4 * s), max(1 * s, t // 4)), border_radius=2 * s)
-        pygame.draw.rect(surf, primary_color, (int(l * 0.25), 0, max(5 * s, int(l * 0.16)), t), border_radius=2 * s)
-        pygame.draw.rect(surf, (198, 204, 214), (0, 0, l, t), width=max(1, s), border_radius=5 * s)
+        grad = _make_vertical_gradient(16, max(8, t), (255, 255, 255), (240, 233, 216), (200, 195, 185))
+        _draw_shaded_rrect(surf, ox, oy, l, t, 5 * s, grad, stroke_col=(170, 166, 158), stroke_w=sw)
+        pygame.draw.rect(surf, (255, 255, 255, 230), (ox + 6 * s, oy + 3 * s, max(4 * s, l - 12 * s), max(2, 3 * s)), border_radius=s)
+        pygame.draw.rect(surf, primary_color, (ox + int(l * 0.27), oy + 2 * s, max(4 * s, int(l * 0.12)), max(2 * s, t - 4 * s)))
+        mid_x = ox + int(l * 0.52)
+        for dy in range(oy + 2 * s, oy + t - 2 * s, max(3, 6 * s)):
+            pygame.draw.line(surf, (184, 178, 167), (mid_x, dy), (mid_x, min(oy + t - 2 * s, dy + 3 * s)), max(1, s))
 
     elif pid == "eraser":
-        pygame.draw.rect(surf, (245, 247, 250), (0, 0, l, t), border_radius=6 * s)
-        pygame.draw.rect(surf, (253, 254, 255), (3 * s, 2 * s, max(4 * s, l - 6 * s), max(1 * s, t // 5)), border_radius=3 * s)
-        sleeve_x = int(l * 0.22)
-        sleeve_w = max(6 * s, int(l * 0.56))
-        pygame.draw.rect(surf, primary_color, (sleeve_x, 0, sleeve_w, t), border_radius=2 * s)
-        pygame.draw.rect(surf, acc_hi, (sleeve_x + 4 * s, 4 * s, max(4 * s, sleeve_w - 8 * s), max(2 * s, t - 8 * s)), width=max(2, 2 * s), border_radius=2 * s)
-        pygame.draw.rect(surf, (185, 192, 204), (0, 0, l, t), width=max(1, s), border_radius=6 * s)
+        grad = _make_vertical_gradient(16, max(8, t), (255, 240, 242), (242, 244, 248), (216, 220, 226))
+        _draw_shaded_rrect(surf, ox, oy, l, t, 7 * s, grad, stroke_col=(174, 181, 191), stroke_w=sw)
+        sleeve_x = ox + int(l * 0.20)
+        sleeve_w = max(6 * s, int(l * 0.60))
+        sleeve_col = _lerp_color((232, 137, 152), primary_color, 0.35)
+        pygame.draw.rect(surf, sleeve_col, (sleeve_x, oy + s, sleeve_w, max(2 * s, t - 2 * s)), border_radius=3 * s)
+        pygame.draw.rect(surf, (255, 241, 243), (ox + int(l * 0.23), oy + 4 * s, max(4 * s, int(l * 0.54)), max(2 * s, t - 8 * s)), width=max(2, 2 * s), border_radius=2 * s)
+        pygame.draw.rect(surf, (185, 193, 203), (ox + 6 * s, oy + 3 * s, 4 * s, max(2 * s, t - 6 * s)))
+        pygame.draw.rect(surf, (185, 193, 203), (ox + l - 10 * s, oy + 3 * s, 4 * s, max(2 * s, t - 6 * s)))
 
-    return surf
+    # Bake soft directional drop shadow (+5px Y) directly into the sprite surface
+    shadow_mask = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+    alpha_mask = pygame.mask.from_surface(surf)
+    shadow_img = alpha_mask.to_surface(setcolor=(0, 0, 0, 72), unsetcolor=(0, 0, 0, 0))
+    shadow_mask.blit(shadow_img, (0, 5 * s))
+    shadow_mask.blit(surf, (0, 0))
+    return shadow_mask
 
 
 def render_pen_surface(spec, primary_color, accent_color, scale=1.0, cap_on=True, pencil_on=True, is_split_half=False):
     raw_l, raw_t, _, _, _, _, _ = get_effective_specs(spec, cap_on, pencil_on=pencil_on, is_split_half=is_split_half)
     safe_scale = max(0.15, float(scale))
-    target_l = max(16, int(raw_l * safe_scale))
-    target_t = max(8, int(raw_t * safe_scale))
+    pad = 8
+    target_w = max(24, int((raw_l + pad * 2) * safe_scale))
+    target_h = max(14, int((raw_t + pad * 2) * safe_scale))
 
     cache_key = (spec.get("id", "045_fine"), primary_color, accent_color, bool(cap_on), bool(pencil_on), bool(is_split_half))
     hires = _PEN_BASE_CACHE.get(cache_key)
@@ -1263,9 +1318,9 @@ def render_pen_surface(spec, primary_color, accent_color, scale=1.0, cap_on=True
         )
         _PEN_BASE_CACHE[cache_key] = hires
 
-    if target_l == hires.get_width() and target_t == hires.get_height():
+    if target_w == hires.get_width() and target_h == hires.get_height():
         return hires
-    return pygame.transform.smoothscale(hires, (target_l, target_t))
+    return pygame.transform.smoothscale(hires, (target_w, target_h))
 
 
 def draw_pen(surface, pen, boosted=False, fall_scale=1.0):
@@ -1275,8 +1330,9 @@ def draw_pen(surface, pen, boosted=False, fall_scale=1.0):
     cx, cy = int(body.position.x), int(body.position.y)
 
     if boosted and fall_scale >= 0.99:
-        glow_r = int(pen["eff_length"] * 0.55)
-        pygame.draw.circle(surface, (255, 220, 75), (cx, cy), glow_r, width=3)
+        pulse = math.sin(pygame.time.get_ticks() / 90.0) * 3.0
+        glow_r = int(pen["eff_length"] * 0.55 + pulse)
+        pygame.draw.circle(surface, (255, 214, 80), (cx, cy), glow_r, width=3)
 
     surf = render_pen_surface(
         pen["spec"],
@@ -1291,6 +1347,17 @@ def draw_pen(surface, pen, boosted=False, fall_scale=1.0):
     rotated = pygame.transform.rotate(surf, -math.degrees(body.angle))
     rect = rotated.get_rect(center=(cx, cy))
     surface.blit(rotated, rect.topleft)
+
+
+def draw_dashed_circle(surface, color, center, radius, width=2, dash_deg=14, gap_deg=12):
+    cx, cy = int(center[0]), int(center[1])
+    r = max(4, int(radius))
+    rect = pygame.Rect(cx - r, cy - r, r * 2, r * 2)
+    step = dash_deg + gap_deg
+    for deg in range(0, 360, step):
+        a1 = math.radians(deg)
+        a2 = math.radians(min(360, deg + dash_deg))
+        pygame.draw.arc(surface, color, rect, a1, a2, width)
 
 
 def pens_stopped(pens_list):
@@ -2028,7 +2095,7 @@ def draw_wrapped_chalk_text(surface, text, font_obj, color, x, y, max_width, lin
 
 
 def draw_board_frame(surface):
-    surface.fill((36, 40, 48))
+    surface.blit(FLOOR_BG_SURF, (0, 0))
     board_outer = pygame.Rect(24, 12, WIDTH - 48, HEIGHT - 28)
     board_inner = board_outer.inflate(-22, -22)
     pygame.draw.rect(surface, (112, 76, 44), board_outer, border_radius=12)
@@ -2164,7 +2231,7 @@ def draw_blackboard_menu(surface, mouse_pos, mode_rects, opp_rects, rules_btn_re
 
 
 def draw_student_report_card(surface, mouse_pos, back_rect, reset_btn_rect, confirm_wipe_rect, cancel_wipe_rect):
-    surface.fill(FLOOR_COLOR)
+    surface.blit(FLOOR_BG_SURF, (0, 0))
 
     sheet = pygame.Rect(64, 14, WIDTH - 128, HEIGHT - 28)
     pygame.draw.rect(surface, (15, 18, 24), sheet.move(6, 8), border_radius=10)
@@ -2363,7 +2430,7 @@ def draw_rules_item_modal(surface, mouse_pos, sp):
     pygame.draw.rect(surface, (28, 38, 36), modal_rect, border_radius=14)
     draw_chalk_rect(surface, modal_rect, (255, 225, 110), width=3)
 
-    ps = render_pen_surface(sp, (90, 165, 245), (185, 220, 255), scale=1.05, cap_on=True, pencil_on=True)
+    ps = render_pen_surface(sp, (40, 120, 223), (166, 210, 255), scale=1.05, cap_on=True, pencil_on=True)
     if ps.get_width() > 210:
         sf = 210.0 / ps.get_width()
         ps = pygame.transform.smoothscale(ps, (210, max(12, int(ps.get_height() * sf))))
@@ -2503,7 +2570,7 @@ def draw_rules_board(surface, mouse_pos, active_tab, tab_rects, back_rect):
             text_x = box.x + 112
             text_max_w = box.right - text_x - 10
 
-            ps = render_pen_surface(sp, (90, 165, 245), (185, 220, 255), scale=0.58, cap_on=True, pencil_on=True)
+            ps = render_pen_surface(sp, (40, 120, 223), (166, 210, 255), scale=0.58, cap_on=True, pencil_on=True)
             if ps.get_width() > 96:
                 scale_fix = 96.0 / ps.get_width()
                 ps = pygame.transform.smoothscale(ps, (96, max(8, int(ps.get_height() * scale_fix))))
@@ -2541,53 +2608,96 @@ def draw_rules_board(surface, mouse_pos, active_tab, tab_rects, back_rect):
             draw_rules_item_modal(surface, mouse_pos, ALL_ITEMS[rules_selected_item])
 
 
-def draw_desk(surface, surf_spec, trails):
-    pygame.draw.rect(surface, (14, 16, 22), DESK_RECT.move(10, 14), border_radius=12)
-    pygame.draw.rect(surface, surf_spec["desk_color"], DESK_RECT, border_radius=12)
-
+def _get_cached_desk_surface(surf_spec):
     sid = surf_spec["id"]
+    cached = _DESK_BASE_CACHE.get(sid)
+    if cached is not None:
+        return cached
+
+    w, h = DESK_BASE_RECT.width, DESK_BASE_RECT.height
+    desk_surf = pygame.Surface((w, h), pygame.SRCALPHA)
+
+    # Diagonal warm wood gradient matching Reddit's Plane Board
+    hi = surf_spec["desk_hi"]
+    mid = surf_spec["desk_color"]
+    lo = surf_spec["desk_lo"]
+    grad_img = pygame.Surface((w, h), pygame.SRCALPHA)
+    denom = float(max(1, (w - 1) + (h - 1)))
+    for y in range(h):
+        t_y = y / denom
+        c_left = _lerp_color(hi, mid, min(1.0, t_y * 2.0)) if t_y < 0.5 else _lerp_color(mid, lo, (t_y - 0.5) * 2.0)
+        t_r = (w - 1 + y) / denom
+        c_right = _lerp_color(hi, mid, min(1.0, t_r * 2.0)) if t_r < 0.5 else _lerp_color(mid, lo, (t_r - 0.5) * 2.0)
+        for x in range(0, w, 4):
+            col = _lerp_color(c_left, c_right, x / float(max(1, w - 1)))
+            pygame.draw.line(grad_img, col, (x, y), (min(w - 1, x + 3), y))
+
+    mask = pygame.Surface((w, h), pygame.SRCALPHA)
+    pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=16)
+    grad_img.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    desk_surf.blit(grad_img, (0, 0))
+
+    # Subtle wood grain lines clipped inside the board
+    grain_layer = pygame.Surface((w, h), pygame.SRCALPHA)
     if sid in ("fresh", "worn", "angled"):
-        for gy in range(DESK_RECT.top + 36, DESK_RECT.bottom - 16, 54):
-            pygame.draw.line(surface, surf_spec["grain_color"], (DESK_RECT.left + 12, gy), (DESK_RECT.right - 12, gy), 2)
-            pygame.draw.line(surface, _shade_color(surf_spec["desk_color"], 18), (DESK_RECT.left + 12, gy + 2), (DESK_RECT.right - 12, gy + 2), 1)
+        for gy in range(34, h - 12, 46):
+            pygame.draw.line(grain_layer, surf_spec["grain_color"], (12, gy), (w - 12, gy), 2)
+            pygame.draw.line(grain_layer, (255, 245, 225, 24), (12, gy + 2), (w - 12, gy + 2), 1)
 
     if sid == "fresh":
-        for px in (DESK_RECT.left + 215, DESK_RECT.left + 430, DESK_RECT.left + 645):
-            pygame.draw.line(surface, _shade_color(surf_spec["desk_color"], -24), (px, DESK_RECT.top + 8), (px, DESK_RECT.bottom - 8), 2)
-        pygame.draw.line(surface, _shade_color(surf_spec["desk_color"], 30), (DESK_RECT.left + 10, DESK_RECT.top + 6), (DESK_RECT.right - 10, DESK_RECT.top + 6), 3)
-
+        for px in (215, 430, 645):
+            pygame.draw.line(grain_layer, (112, 75, 42, 34), (px, 10), (px, h - 10), 2)
     elif sid == "laminated":
-        gloss = pygame.Surface((DESK_RECT.width, DESK_RECT.height), pygame.SRCALPHA)
-        pygame.draw.polygon(gloss, (255, 255, 255, 18), [(65, 10), (245, 10), (145, DESK_RECT.height - 10), (25, DESK_RECT.height - 10)])
-        pygame.draw.polygon(gloss, (255, 255, 255, 11), [(285, 10), (355, 10), (255, DESK_RECT.height - 10), (185, DESK_RECT.height - 10)])
-        surface.blit(gloss, DESK_RECT.topleft)
-        pygame.draw.line(surface, (118, 146, 170), (DESK_RECT.left + 10, DESK_RECT.top + 6), (DESK_RECT.right - 10, DESK_RECT.top + 6), 2)
-
-    elif sid == "worn":
-        for h in WORN_HAZARDS:
-            if h["kind"] == "deadzone":
-                draw_rotated_ellipse(surface, (92, 66, 44), (66, 46, 28), h["pos"], h["rx"], h["ry"], h["angle"])
-                draw_rotated_ellipse(surface, (76, 54, 35), None, h["pos"], int(h["rx"] * 0.72), int(h["ry"] * 0.72), h["angle"])
-                dz_lbl = small_font.render("DEAD ZONE", True, (168, 136, 102))
-                surface.blit(dz_lbl, dz_lbl.get_rect(center=h["pos"]))
-            elif h["kind"] == "streak":
-                draw_rotated_ellipse(surface, (122, 92, 62), (102, 74, 48), h["pos"], h["rx"], h["ry"], h["angle"])
-            else:
-                draw_rotated_ellipse(surface, (136, 104, 72), (114, 84, 56), h["pos"], h["rx"], h["ry"], h["angle"])
-
+        pygame.draw.polygon(grain_layer, (255, 255, 255, 20), [(65, 10), (245, 10), (145, h - 10), (25, h - 10)])
+        pygame.draw.polygon(grain_layer, (255, 255, 255, 12), [(285, 10), (355, 10), (255, h - 10), (185, h - 10)])
     elif sid == "angled":
-        tilt_overlay = pygame.Surface((DESK_RECT.width, DESK_RECT.height), pygame.SRCALPHA)
-        pygame.draw.rect(tilt_overlay, (0, 0, 0, 32), (0, DESK_RECT.height - 76, DESK_RECT.width, 76))
-        surface.blit(tilt_overlay, DESK_RECT.topleft)
-        for cx in (DESK_RECT.left + 140, DESK_RECT.centerx, DESK_RECT.right - 140):
-            for cy in (DESK_RECT.top + 95, DESK_RECT.centery, DESK_RECT.bottom - 95):
-                pygame.draw.lines(surface, (146, 106, 68), False, [(cx - 16, cy - 7), (cx, cy + 8), (cx + 16, cy - 7)], 3)
+        pygame.draw.rect(grain_layer, (0, 0, 0, 32), (0, h - 76, w, 76))
+        for cx in (140, w // 2, w - 140):
+            for cy in (95, h // 2, h - 95):
+                pygame.draw.lines(grain_layer, (146, 106, 68, 170), False, [(cx - 16, cy - 7), (cx, cy + 8), (cx + 16, cy - 7)], 3)
 
+    inner_mask = pygame.Surface((w, h), pygame.SRCALPHA)
+    pygame.draw.rect(inner_mask, (255, 255, 255, 255), (7, 7, w - 14, h - 14), border_radius=12)
+    grain_layer.blit(inner_mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    desk_surf.blit(grain_layer, (0, 0))
+
+    # Thick outer frame and inner bevel highlight rim matching Reddit's board
+    pygame.draw.rect(desk_surf, surf_spec["border_color"], (0, 0, w, h), width=8, border_radius=16)
+    rim_layer = pygame.Surface((w, h), pygame.SRCALPHA)
+    pygame.draw.rect(rim_layer, surf_spec["rim_color"], (8, 8, w - 16, h - 16), width=2, border_radius=11)
+    desk_surf.blit(rim_layer, (0, 0))
+
+    _DESK_BASE_CACHE[sid] = desk_surf
+    return desk_surf
+
+
+def draw_desk(surface, surf_spec, trails):
+    # Soft offset drop shadow under desk
+    shadow_surf = pygame.Surface((DESK_RECT.width, DESK_RECT.height), pygame.SRCALPHA)
+    pygame.draw.rect(shadow_surf, (0, 0, 0, 82), (0, 0, DESK_RECT.width, DESK_RECT.height), border_radius=18)
+    surface.blit(shadow_surf, (DESK_RECT.x + 9, DESK_RECT.y + 14))
+
+    desk_img = _get_cached_desk_surface(surf_spec)
+    surface.blit(desk_img, DESK_RECT.topleft)
+
+    if surf_spec["id"] == "worn":
+        dx = DESK_RECT.x - DESK_BASE_RECT.x
+        dy = DESK_RECT.y - DESK_BASE_RECT.y
+        for h in WORN_HAZARDS:
+            hpos = (h["pos"][0] + dx, h["pos"][1] + dy)
+            if h["kind"] == "deadzone":
+                draw_rotated_ellipse(surface, (92, 66, 44), (66, 46, 28), hpos, h["rx"], h["ry"], h["angle"])
+                draw_rotated_ellipse(surface, (76, 54, 35), None, hpos, int(h["rx"] * 0.72), int(h["ry"] * 0.72), h["angle"])
+                dz_lbl = small_font.render("DEAD ZONE", True, (168, 136, 102))
+                surface.blit(dz_lbl, dz_lbl.get_rect(center=hpos))
+            elif h["kind"] == "streak":
+                draw_rotated_ellipse(surface, (122, 92, 62), (102, 74, 48), hpos, h["rx"], h["ry"], h["angle"])
+            else:
+                draw_rotated_ellipse(surface, (136, 104, 72), (114, 84, 56), hpos, h["rx"], h["ry"], h["angle"])
+
+    # Crisp white chalk trails on the board
     for dot in trails:
-        pygame.draw.circle(surface, (244, 246, 250), (int(dot[0]), int(dot[1])), 4)
-
-    pygame.draw.rect(surface, surf_spec["border_color"], DESK_RECT, width=7, border_radius=12)
-    pygame.draw.rect(surface, _shade_color(surf_spec["border_color"], 32), DESK_RECT.inflate(-10, -10), width=2, border_radius=9)
+        pygame.draw.circle(surface, (255, 250, 240), (int(dot[0]), int(dot[1])), 4)
 
 
 def draw_pencil_boxes(surface, mouse_pos, picking_player, open_box_player_idx):
@@ -2654,7 +2764,7 @@ def draw_pencil_boxes(surface, mouse_pos, picking_player, open_box_player_idx):
                     pygame.draw.rect(surface, (255, 235, 110), slot, width=2, border_radius=8)
 
                 if is_alive:
-                    p_surf = render_pen_surface(spec, theme["primary"], theme["accent"], scale=0.72, cap_on=True, pencil_on=True)
+                    p_surf = render_pen_surface(spec, theme["primary"], theme["accent"], scale=0.68, cap_on=True, pencil_on=True)
                     if p_surf.get_width() > slot.width - 14:
                         sf = (slot.width - 14) / float(p_surf.get_width())
                         p_surf = pygame.transform.smoothscale(p_surf, (slot.width - 14, max(6, int(p_surf.get_height() * sf))))
@@ -2664,7 +2774,7 @@ def draw_pencil_boxes(surface, mouse_pos, picking_player, open_box_player_idx):
                     if s_hover:
                         hovered_spec = spec
                 else:
-                    p_surf = render_pen_surface(spec, (80, 84, 94), (105, 110, 120), scale=0.72, cap_on=True, pencil_on=True)
+                    p_surf = render_pen_surface(spec, (80, 84, 94), (105, 110, 120), scale=0.68, cap_on=True, pencil_on=True)
                     surface.blit(p_surf, p_surf.get_rect(center=(slot.centerx, slot.y + 22)))
                     n_s = small_font.render(f"{spec['name']} (OUT)", True, (130, 110, 115))
                     surface.blit(n_s, n_s.get_rect(center=(slot.centerx, slot.bottom - 14)))
@@ -2756,7 +2866,7 @@ def finalize_match_records(winner_text):
 
 
 def draw_term_report_card(surface):
-    surface.fill(FLOOR_COLOR)
+    surface.blit(FLOOR_BG_SURF, (0, 0))
     p2_lbl = get_p2_name()
 
     card = pygame.Rect(130, 18, WIDTH - 260, HEIGHT - 84)
@@ -3452,7 +3562,7 @@ def run_game():
             draw_rules_board(screen, mouse_pos, rules_active_tab, RULES_TAB_RECTS, RULES_BACK_RECT)
 
         elif screen_state == "SETUP":
-            screen.fill(FLOOR_COLOR)
+            screen.blit(FLOOR_BG_SURF, (0, 0))
             draw_touch_button(screen, SETUP_BACK_RECT, "< MENU", CARD_BG, (95, 105, 125))
 
             m_title = next(m["title"] for m in MODES if m["id"] == game_mode)
@@ -3506,7 +3616,7 @@ def run_game():
             screen.blit(st_txt, st_txt.get_rect(center=START_BTN_RECT.center))
 
         elif screen_state == "SELECT":
-            screen.fill(FLOOR_COLOR)
+            screen.blit(FLOOR_BG_SURF, (0, 0))
             surf_spec = SURFACES[selected_surface_idx]
             draw_desk(screen, surf_spec, trails=[])
             draw_touch_button(screen, MENU_BTN_RECT, "MENU", CARD_BG, (95, 105, 125))
@@ -3532,7 +3642,7 @@ def run_game():
 
             if open_box_player is None:
                 prompt_box = pygame.Rect(DESK_BASE_RECT.centerx - 290, DESK_BASE_RECT.centery - 68, 580, 136)
-                pygame.draw.rect(screen, (30, 34, 44), prompt_box, border_radius=14)
+                pygame.draw.rect(screen, (26, 32, 44), prompt_box, border_radius=14)
                 pygame.draw.rect(screen, active_theme["primary"], prompt_box, width=3, border_radius=14)
 
                 if round_banner:
@@ -3778,7 +3888,7 @@ def run_game():
                             execute_flick_on_pen(c_pen, 1, g_pt, p_vec)
 
             if screen_state == "PLAY" and match_winner is None:
-                screen.fill(FLOOR_COLOR)
+                screen.blit(FLOOR_BG_SURF, (0, 0))
 
                 shake_dx, shake_dy = 0.0, 0.0
                 if fx_state["shake"] > 0.1:
@@ -3805,11 +3915,12 @@ def run_game():
                 )
 
                 if can_human_act and active_flick_pen is not None:
+                    pulse = math.sin(pygame.time.get_ticks() / 200.0) * 2.0
                     for tp in turn_pieces:
                         is_sel_half = (tp is active_flick_pen)
-                        ring_r = int(tp["eff_length"] * 0.62)
-                        ring_color = (255, 225, 75) if is_sel_half else (155, 240, 185)
-                        pygame.draw.circle(screen, ring_color, (int(tp["body"].position.x), int(tp["body"].position.y)), ring_r, width=3 if is_sel_half else 2)
+                        ring_r = int(tp["eff_length"] * 0.54 + 10 + pulse)
+                        ring_color = (90, 160, 255) if (turn == 0 and is_sel_half) else ((255, 100, 100) if is_sel_half else (155, 240, 185))
+                        draw_dashed_circle(screen, ring_color, (tp["body"].position.x, tp["body"].position.y), ring_r, width=3 if is_sel_half else 2)
 
                 draw_list = []
                 if chalk_pieces:
@@ -3854,20 +3965,15 @@ def run_game():
                     angle = math.atan2(dy, dx)
 
                     power_ratio = pull_dist / float(MAX_PULL)
-                    aim_color = (
-                        int(min(255, power_ratio * 510)),
-                        int(min(255, (1 - power_ratio) * 510 + 80)),
-                        60
-                    )
-
                     end_x = anchor_world.x + math.cos(angle) * (pull_dist * 1.15)
                     end_y = anchor_world.y + math.sin(angle) * (pull_dist * 1.15)
-                    draw_dotted_line(screen, aim_color, (anchor_world.x, anchor_world.y), (end_x, end_y))
+                    draw_dotted_line(screen, (255, 244, 204), (anchor_world.x, anchor_world.y), (end_x, end_y))
 
                     pull_x = anchor_world.x - math.cos(angle) * pull_dist
                     pull_y = anchor_world.y - math.sin(angle) * pull_dist
-                    pygame.draw.line(screen, (255, 255, 255), (anchor_world.x, anchor_world.y), (pull_x, pull_y), 3)
-                    pygame.draw.circle(screen, aim_color, (int(anchor_world.x), int(anchor_world.y)), 8)
+                    pygame.draw.line(screen, (248, 230, 168), (anchor_world.x, anchor_world.y), (pull_x, pull_y), 3)
+                    pygame.draw.circle(screen, (255, 205, 105), (int(pull_x), int(pull_y)), int(6 + power_ratio * 5))
+                    pygame.draw.circle(screen, (255, 242, 202), (int(anchor_world.x), int(anchor_world.y)), 5)
 
                 elif is_cpu_turn() and 0 < cpu_think_timer <= 34 and cpu_planned_shot is not None:
                     c_pen, g_pt, p_vec = cpu_planned_shot
