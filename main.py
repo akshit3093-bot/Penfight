@@ -1290,8 +1290,6 @@ def draw_pen(surface, pen, boosted=False, fall_scale=1.0):
 
     rotated = pygame.transform.rotate(surf, -math.degrees(body.angle))
     rect = rotated.get_rect(center=(cx, cy))
-    shadow_rect = rect.move(0, max(2, int(3 * fall_scale)))
-    pygame.draw.ellipse(surface, (15, 17, 22), shadow_rect.inflate(-6, -max(2, int(rect.height * 0.35))))
     surface.blit(rotated, rect.topleft)
 
 
@@ -1859,11 +1857,9 @@ def create_comic_ringout_bubble(world_pos, is_self_out=False, is_double_out=Fals
     }
 
 
-def has_active_fx(bubbles_list):
-    return bool(fx_state["parts"] or fx_state["texts"] or bubbles_list or fx_state["shake"] > 0.1)
+def step_and_draw_fx(surface, bubbles_list, dt, bubble_surface=None):
+    target_bubbles = bubble_surface if bubble_surface is not None else surface
 
-
-def step_and_draw_fx(surface, bubbles_list, dt):
     damp = 0.92 ** (dt * 60.0)
     kept_parts = []
     for p in fx_state["parts"]:
@@ -1942,11 +1938,11 @@ def step_and_draw_fx(surface, bubbles_list, dt):
             (b_rect.centerx + 9, b_rect.centery + 4),
             tail_target,
         ]
-        pygame.draw.polygon(surface, b["fill"], tail_poly)
-        pygame.draw.line(surface, (22, 24, 28), tail_poly[0], tail_poly[2], 3)
-        pygame.draw.line(surface, (22, 24, 28), tail_poly[1], tail_poly[2], 3)
+        pygame.draw.polygon(target_bubbles, b["fill"], tail_poly)
+        pygame.draw.line(target_bubbles, (22, 24, 28), tail_poly[0], tail_poly[2], 3)
+        pygame.draw.line(target_bubbles, (22, 24, 28), tail_poly[1], tail_poly[2], 3)
 
-        surface.blit(rot_b, b_rect.topleft)
+        target_bubbles.blit(rot_b, b_rect.topleft)
         kept_bubbles.append(b)
 
     bubbles_list[:] = kept_bubbles
@@ -3785,10 +3781,9 @@ def run_game():
                 screen.fill(FLOOR_COLOR)
 
                 shake_dx, shake_dy = 0.0, 0.0
-                fx_overlay = None
-                if has_active_fx(comic_bubbles):
-                    fx_overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-                    shake_dx, shake_dy = step_and_draw_fx(fx_overlay, comic_bubbles, dt_frame)
+                if fx_state["shake"] > 0.1:
+                    shake_dx = (random.random() - 0.5) * fx_state["shake"]
+                    shake_dy = (random.random() - 0.5) * fx_state["shake"]
 
                 DESK_RECT = DESK_BASE_RECT.move(int(round(shake_dx)), int(round(shake_dy)))
                 draw_desk(screen, surf_spec, chalk_trails)
@@ -3844,6 +3839,8 @@ def run_game():
                         fall_scale=f_scale,
                     )
 
+                fx_overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA) if comic_bubbles else None
+                step_and_draw_fx(screen, comic_bubbles, dt_frame, bubble_surface=fx_overlay)
                 if fx_overlay is not None:
                     screen.blit(fx_overlay, (0, 0))
 
@@ -3928,7 +3925,7 @@ def run_game():
         if disp is not None:
             dw, dh = disp.get_size()
             if dw > 0 and dh > 0:
-                scaled_surf = pygame.transform.smoothscale(screen, (dw, dh))
+                scaled_surf = pygame.transform.scale(screen, (dw, dh))
                 disp.blit(scaled_surf, (0, 0))
         pygame.display.flip()
 
