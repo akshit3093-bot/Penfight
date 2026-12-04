@@ -300,11 +300,16 @@ CARD_HOVER = (52, 63, 82)
 MAX_PULL = 148
 PHYSICS_SUBSTEPS = 5
 FALL_ANIM_FRAMES = 48
-SUDDEN_DEATH_START_SHOTS = 20
-SUDDEN_DEATH_STEP_X = 52
-SUDDEN_DEATH_STEP_Y = 27
-SUDDEN_DEATH_MIN_W = 240
-SUDDEN_DEATH_MIN_H = 130
+
+# --- Physics & Sudden Death Tuning Knobs ---
+FLICK_POWER_SCALE = 0.62     # Lower = shorter, more controlled shots on the desk
+SPIN_TORQUE_SCALE = 0.65     # Lower = prevents wild tip-flick spinouts off the edge
+DESK_GRIP_EXTRA = 0.010      # Higher = pens slow down faster instead of gliding endlessly
+SUDDEN_DEATH_START_SHOTS = 18
+SUDDEN_DEATH_STEP_X = 30
+SUDDEN_DEATH_STEP_Y = 16
+SUDDEN_DEATH_MIN_W = 320
+SUDDEN_DEATH_MIN_H = 170
 
 
 def _shade_color(color, delta):
@@ -1526,7 +1531,7 @@ def step_desk_physics(sim_pens, surf_spec, dt, substeps=PHYSICS_SUBSTEPS):
         _, _, _, _, _, native_drag, _ = get_effective_specs(
             spec, p["cap_on"], pencil_on=p.get("pencil_on", True), is_split_half=p.get("is_split_half", False)
         )
-        base_drag = min(0.992, max(0.84, native_drag + surf_spec["drag_offset"]))
+        base_drag = min(0.985, max(0.82, native_drag + surf_spec["drag_offset"] - DESK_GRIP_EXTRA))
 
         if surf_spec["id"] == "worn" and speed > 8:
             for h in WORN_HAZARDS:
@@ -1601,10 +1606,13 @@ def execute_flick_on_pen(active_pen, player_idx, grab_pt, target_pull_vec):
             body.elasticity = 1.15
             body.set_moment(body.moment * 0.65)
 
-    power = clamped_pull * power_mult
+    power = clamped_pull * power_mult * FLICK_POWER_SCALE
     angle = math.atan2(dy, dx)
     impulse = (math.cos(angle) * power, math.sin(angle) * power)
+    orig_inv_moment = body.inv_moment
+    body.inv_moment = orig_inv_moment * SPIN_TORQUE_SCALE
     body.apply_impulse_at_world_point(impulse, anchor_world)
+    body.inv_moment = orig_inv_moment
 
     pen_touched_this_shot = False
     shot_count_in_round += 1
@@ -3193,7 +3201,8 @@ def is_cpu_turn():
 
 
 def enter_mode_setup(mode_id):
-    global game_mode, selected_surface_idx, best_of_target, screen_state
+    global game_mode, selected_surface_idx, best_of_target, screen_state, sudden_death_stage
+    sudden_death_stage = 0
     game_mode = mode_id
     selected_surface_idx = 0
     best_of_target = 3
@@ -3318,7 +3327,8 @@ def handle_pen_pick(item_idx):
 
 
 def resolve_round_outcome():
-    global koth_holder, match_winner, round_banner, select_queue, open_box_player, screen_state
+    global koth_holder, match_winner, round_banner, select_queue, open_box_player, screen_state, sudden_death_stage
+    sudden_death_stage = 0
     p1_out, p2_out = out_flags
     open_box_player = None
     p2_lbl = get_p2_name()
@@ -3494,6 +3504,7 @@ def run_game():
                 else:
                     reset_confirm_armed = False
                     rules_selected_item = None
+                    sudden_death_stage = 0
                     screen_state = "MENU"
                     dragging = False
 
@@ -3598,8 +3609,10 @@ def run_game():
                         if REPLAY_BTN_RECT.collidepoint(ev_pos):
                             begin_match()
                         elif END_MENU_BTN_RECT.collidepoint(ev_pos):
+                            sudden_death_stage = 0
                             screen_state = "MENU"
                     elif MENU_BTN_RECT.collidepoint(ev_pos):
+                        sudden_death_stage = 0
                         screen_state = "MENU"
                         dragging = False
                     elif can_human_act:
