@@ -302,9 +302,9 @@ PHYSICS_SUBSTEPS = 5
 FALL_ANIM_FRAMES = 48
 
 # --- Physics & Sudden Death Tuning Knobs ---
-FLICK_POWER_SCALE = 0.62     # Lower = shorter, more controlled shots on the desk
-SPIN_TORQUE_SCALE = 0.65     # Lower = prevents wild tip-flick spinouts off the edge
-DESK_GRIP_EXTRA = 0.010      # Higher = pens slow down faster instead of gliding endlessly
+FLICK_POWER_SCALE = 0.60     # Lower = shorter, more controlled shots on the desk
+SPIN_TORQUE_SCALE = 0.60     # Lower = prevents wild tip-flick spinouts off the edge
+DESK_GRIP_EXTRA = 0.016      # Higher = pens slow down faster instead of gliding endlessly
 SUDDEN_DEATH_START_SHOTS = 18
 SUDDEN_DEATH_STEP_X = 30
 SUDDEN_DEATH_STEP_Y = 16
