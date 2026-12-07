@@ -302,14 +302,51 @@ PHYSICS_SUBSTEPS = 5
 FALL_ANIM_FRAMES = 48
 
 # --- Physics & Sudden Death Tuning Knobs ---
-FLICK_POWER_SCALE = 0.60     # Lower = shorter, more controlled shots on the desk
-SPIN_TORQUE_SCALE = 0.60     # Lower = prevents wild tip-flick spinouts off the edge
-DESK_GRIP_EXTRA = 0.016      # Higher = pens slow down faster instead of gliding endlessly
+FLICK_POWER_SCALE = 0.52     # Lower = shorter, more controlled shots on the desk
+SPIN_TORQUE_SCALE = 0.42     # Lower = prevents wild tip-flick spinouts off the edge
+DESK_GRIP_EXTRA = 0.018      # Higher = pens slow down faster instead of gliding endlessly
 SUDDEN_DEATH_START_SHOTS = 18
-SUDDEN_DEATH_STEP_X = 30
-SUDDEN_DEATH_STEP_Y = 16
+SUDDEN_DEATH_STEP_X = 34
+SUDDEN_DEATH_STEP_Y = 18
 SUDDEN_DEATH_MIN_W = 320
 SUDDEN_DEATH_MIN_H = 170
+
+# --- Haptic Sensitivity & Per-Event Knobs (Android) ---
+HAPTIC_SENSITIVITY = 1.0      # 0.0 = off, 1.0 = normal, >1.0 = stronger/longer pulse
+HAPTIC_FLICK_MS = 20          # Flick release tap
+HAPTIC_HIT_BASE_MS = 18       # Base duration for solid pen-to-pen collisions
+HAPTIC_HIT_MAX_MS = 45        # Cap for hardest collisions
+HAPTIC_CHALK_SPLIT_MS = 45    # Chalk snapping into two pieces
+HAPTIC_SUDDEN_DEATH_MS = 40   # Desk edge breaking in Sudden Death
+HAPTIC_RING_OUT_MS = 55       # Pen knocked off the desk
+
+
+def trigger_haptic(duration_ms=25, event_scale=1.0):
+    if HAPTIC_SENSITIVITY <= 0.0 or float(event_scale) <= 0.0:
+        return
+    ms = int(round(max(1.0, float(duration_ms)) * float(event_scale) * float(HAPTIC_SENSITIVITY)))
+    if ms < 8:
+        return
+    ms = min(250, ms)
+    try:
+        from jnius import autoclass
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        Context = autoclass("android.content.Context")
+        activity = PythonActivity.mActivity
+        if activity is None:
+            return
+        vibrator = activity.getSystemService(Context.VIBRATOR_SERVICE)
+        if vibrator is None or not vibrator.hasVibrator():
+            return
+        VERSION = autoclass("android.os.Build$VERSION")
+        if VERSION.SDK_INT >= 26:
+            VibrationEffect = autoclass("android.os.VibrationEffect")
+            effect = VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
+            vibrator.vibrate(effect)
+        else:
+            vibrator.vibrate(ms)
+    except Exception:
+        pass
 
 
 def _shade_color(color, delta):
@@ -1620,6 +1657,7 @@ def execute_flick_on_pen(active_pen, player_idx, grab_pt, target_pull_vec):
         active_boost_player = None
         boost_notice = ""
 
+    trigger_haptic(HAPTIC_FLICK_MS, event_scale=min(1.5, 0.75 + (clamped_pull / float(MAX_PULL)) * 0.75))
     turn = 1 - turn
     return True
 
@@ -1907,12 +1945,15 @@ def fx_on_hit(cx, cy, hit_impulse, pen_a, pen_b):
         count = min(16, int(4 + hit_val / 28.0))
         fx_burst(cx, cy, count, col, spd=185.0 + min(275.0, hit_val))
         fx_state["shake"] = min(9.0, fx_state["shake"] + hit_val / 58.0)
+        hit_ms = min(HAPTIC_HIT_MAX_MS, int(HAPTIC_HIT_BASE_MS + hit_val / 18.0))
+        trigger_haptic(hit_ms, event_scale=1.0 if not same_owner else 0.75)
 
 
 def fx_on_knock(pen):
     bx, by = pen["body"].position.x, pen["body"].position.y
     fx_burst(bx, by, 22, pen["theme"]["primary"], spd=380.0)
     fx_state["shake"] = 10.0
+    trigger_haptic(HAPTIC_RING_OUT_MS, event_scale=1.0)
 
 
 def create_comic_ringout_bubble(world_pos, is_self_out=False, is_double_out=False, is_half_chalk=False):
@@ -3117,6 +3158,7 @@ def trigger_sudden_death_edge_break(surf_spec):
         fx_burst((prev_rect.right + new_rect.right) * 0.5, y, 3, random.choice(wood_cols), spd=175.0)
 
     fx_state["shake"] = max(fx_state["shake"], 9.5)
+    trigger_haptic(HAPTIC_SUDDEN_DEATH_MS, event_scale=min(1.4, 0.9 + sudden_death_stage * 0.1))
     if sudden_death_stage == 1:
         fx_floater("SUDDEN DEATH! DESK BREAKING!", WIDTH // 2, new_rect.top - 18, (255, 115, 95))
     else:
@@ -3873,6 +3915,7 @@ def run_game():
                                             fx_burst(px_a, py_a, 18, (255, 250, 240), spd=240.0)
                                             fx_floater("SNAP! 2 pieces", px_a, py_a - 36, (255, 250, 240))
                                             fx_state["shake"] = max(fx_state["shake"], 7.0)
+                                            trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0)
                                             h1, h2 = spawn_chalk_split_halves(pa)
                                             for h in (h1, h2):
                                                 h["out"] = False
@@ -3898,6 +3941,7 @@ def run_game():
                                             fx_burst(px_b, py_b, 18, (255, 250, 240), spd=240.0)
                                             fx_floater("SNAP! 2 pieces", px_b, py_b - 36, (255, 250, 240))
                                             fx_state["shake"] = max(fx_state["shake"], 7.0)
+                                            trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0)
                                             h1, h2 = spawn_chalk_split_halves(pb)
                                             for h in (h1, h2):
                                                 h["out"] = False
