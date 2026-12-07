@@ -5,12 +5,11 @@ package.domain = org.snapster
 source.dir = .
 source.include_exts = py
 version = 1.0
-requirements = python3,pygame
+requirements = python3,pygame,pyjnius,six
 android.permissions = VIBRATE
 orientation = landscape
 fullscreen = 1
 android.api = 36
-android.build_tools = 36.0.0
 android.minapi = 24
 android.ndk = 28c
 android.archs = arm64-v8a
@@ -21,7 +20,3 @@ android.accept_sdk_license = True
 [buildozer]
 log_level = 2
 warn_on_root = 1
-
-
-
-

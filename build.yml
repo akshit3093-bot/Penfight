@@ -1,0 +1,63 @@
+name: Build Pen Fight AAB
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip autoconf automake libtool \
+            pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev \
+            libltdl-dev build-essential
+
+      # cython<3 is required so pyjnius compiles
+      - name: Python tooling
+        run: |
+          python -m pip install --upgrade pip
+          pip install buildozer "cython==0.29.36" virtualenv setuptools wheel
+
+      # Buildozer otherwise tries to install "build-tools;38.0.0rc1" (not installable)
+      # and fails on a fresh SDK. Pre-install the real one in Buildozer's SDK folder.
+      - name: Pre-install Android build-tools
+        run: |
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK"
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMGR" --sdk_root="$SDK" --licenses > /dev/null || true
+          "$SDKMGR" --sdk_root="$SDK" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          ls "$SDK/build-tools"
+
+      - name: Decode keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/penfight-upload-key.jks"
+
+      - name: Build signed AAB
+        env:
+          P4A_RELEASE_KEYSTORE: ${{ runner.temp }}/penfight-upload-key.jks
+          P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
+          P4A_RELEASE_KEYALIAS: ${{ secrets.KEY_ALIAS }}
+          P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEY_PASSWORD }}
+        run: buildozer -v android release
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: penfight-aab
+          path: bin/*.aab

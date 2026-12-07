@@ -321,6 +321,34 @@ HAPTIC_SUDDEN_DEATH_MS = 40   # Desk edge breaking in Sudden Death
 HAPTIC_RING_OUT_MS = 55       # Pen knocked off the desk
 
 
+_haptic = {"ready": False, "failed": False, "vibrator": None, "effect_cls": None}
+
+
+def _init_haptic():
+    """Returns True when init is finished (success or permanent failure)."""
+    try:
+        from jnius import autoclass
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        Context = autoclass("android.content.Context")
+        activity = PythonActivity.mActivity
+        if activity is None:
+            return False  # activity not ready yet, retry on next call
+        vib = activity.getSystemService(Context.VIBRATOR_SERVICE)
+        if vib is None or not vib.hasVibrator():
+            _haptic["failed"] = True
+            return True
+        _haptic["vibrator"] = vib
+        if autoclass("android.os.Build$VERSION").SDK_INT >= 26:
+            _haptic["effect_cls"] = autoclass("android.os.VibrationEffect")
+        _haptic["ready"] = True
+        return True
+    except Exception:
+        # Not on Android (e.g. Windows) or jnius missing: disable quietly, log once.
+        print("HAPTIC INIT FAILED:\n" + traceback.format_exc())
+        _haptic["failed"] = True
+        return True
+
+
 def trigger_haptic(duration_ms=25, event_scale=1.0):
     if HAPTIC_SENSITIVITY <= 0.0 or float(event_scale) <= 0.0:
         return
@@ -328,25 +356,22 @@ def trigger_haptic(duration_ms=25, event_scale=1.0):
     if ms < 8:
         return
     ms = min(250, ms)
+    if _haptic["failed"]:
+        return
+    if not _haptic["ready"]:
+        _init_haptic()
+        if not _haptic["ready"]:
+            return
     try:
-        from jnius import autoclass
-        PythonActivity = autoclass("org.kivy.android.PythonActivity")
-        Context = autoclass("android.content.Context")
-        activity = PythonActivity.mActivity
-        if activity is None:
-            return
-        vibrator = activity.getSystemService(Context.VIBRATOR_SERVICE)
-        if vibrator is None or not vibrator.hasVibrator():
-            return
-        VERSION = autoclass("android.os.Build$VERSION")
-        if VERSION.SDK_INT >= 26:
-            VibrationEffect = autoclass("android.os.VibrationEffect")
-            effect = VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)
-            vibrator.vibrate(effect)
+        vib = _haptic["vibrator"]
+        E = _haptic["effect_cls"]
+        if E is not None:
+            vib.vibrate(E.createOneShot(ms, E.DEFAULT_AMPLITUDE))
         else:
-            vibrator.vibrate(ms)
+            vib.vibrate(ms)
     except Exception:
-        pass
+        print("HAPTIC FAILED:\n" + traceback.format_exc())
+        _haptic["failed"] = True
 
 
 def _shade_color(color, delta):
