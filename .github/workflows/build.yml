@@ -25,26 +25,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y git zip unzip autoconf automake libtool \
-            libltdl-dev autoconf-archive pkg-config zlib1g-dev \
-            libncurses-dev cmake libffi-dev libssl-dev
+            pkg-config zlib1g-dev libncurses-dev cmake libffi-dev libssl-dev
 
       - name: Install Buildozer
         run: |
           pip install git+https://github.com/kivy/buildozer
-          pip install "setuptools<71" cython==0.29.34
+          pip install legacy-cgi setuptools cython==0.29.34
 
       - name: Restore keystore from secret
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/upload-key.jks"
-
-      - name: Restore build cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.buildozer
-            .buildozer
-          key: buildozer-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: |
-            buildozer-${{ runner.os }}-
 
       - name: Build release AAB
         env:
@@ -53,15 +42,6 @@ jobs:
           P4A_RELEASE_KEYSTORE_PASSWD: ${{ secrets.KEYSTORE_PASSWORD }}
           P4A_RELEASE_KEYALIAS_PASSWD: ${{ secrets.KEY_PASSWORD }}
         run: buildozer -v android release
-
-      - name: Save build cache
-        if: always()
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.buildozer
-            .buildozer
-          key: buildozer-${{ runner.os }}-${{ github.run_id }}
 
       - name: Upload AAB
         uses: actions/upload-artifact@v4
