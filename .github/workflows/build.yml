@@ -36,15 +36,18 @@ jobs:
           pip install buildozer "cython==0.29.36" virtualenv setuptools wheel
 
       # Buildozer otherwise tries to install "build-tools;38.0.0rc1" (not installable)
-      # and fails on a fresh SDK. Pre-install the real one in Buildozer's SDK folder.
-      - name: Pre-install Android build-tools
+      # and fails on a fresh SDK. So we build the SDK folder ourselves, including the
+      # tools/bin/sdkmanager path Buildozer expects, and pre-install real build-tools.
+      - name: Pre-install Android SDK pieces
         run: |
           SDK="$HOME/.buildozer/android/platform/android-sdk"
           mkdir -p "$SDK"
-          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          cp -r "$ANDROID_HOME/cmdline-tools/latest" "$SDK/tools"
+          SDKMGR="$SDK/tools/bin/sdkmanager"
           yes | "$SDKMGR" --sdk_root="$SDK" --licenses > /dev/null || true
           "$SDKMGR" --sdk_root="$SDK" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           ls "$SDK/build-tools"
+          ls "$SDK/tools/bin"
 
       - name: Decode keystore
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/penfight-upload-key.jks"
@@ -61,3 +64,4 @@ jobs:
         with:
           name: penfight-aab
           path: bin/*.aab
+
