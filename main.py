@@ -321,7 +321,8 @@ HAPTIC_SUDDEN_DEATH_MS = 60   # Desk edge breaking in Sudden Death
 HAPTIC_RING_OUT_MS = 90       # Pen knocked off the desk
 
 
-_haptic = {"ready": False, "failed": False, "vibrator": None, "effect_cls": None, "amp": False, "attrs": None}
+_haptic = {"ready": False, "failed": False, "vibrator": None, "E": None, "attrs": None,
+           "sdk": 0, "prims": False, "P": None, "last": 0.0}
 
 
 def _init_haptic():
@@ -338,8 +339,10 @@ def _init_haptic():
             _haptic["failed"] = True
             return True
         _haptic["vibrator"] = vib
-        if autoclass("android.os.Build$VERSION").SDK_INT >= 26:
-            _haptic["effect_cls"] = autoclass("android.os.VibrationEffect")
+        sdk = autoclass("android.os.Build$VERSION").SDK_INT
+        _haptic["sdk"] = sdk
+        if sdk >= 26:
+            _haptic["E"] = autoclass("android.os.VibrationEffect")
         try:
             AA = autoclass("android.media.AudioAttributes")
             AAB = autoclass("android.media.AudioAttributes$Builder")
@@ -347,15 +350,50 @@ def _init_haptic():
             _haptic["attrs"] = AAB().setUsage(AA.USAGE_MEDIA).build()
         except Exception:
             print("HAPTIC attrs failed:\n" + traceback.format_exc())
-        _haptic["amp"] = bool(_haptic["effect_cls"] is not None and vib.hasAmplitudeControl())
+        # Crisp "haptic engine" primitives (Android 11+, needs hardware support)
+        if sdk >= 30:
+            try:
+                P = autoclass("android.os.VibrationEffect$Composition")
+                prims = {"click": P.PRIMITIVE_CLICK, "tick": P.PRIMITIVE_TICK, "thud": P.PRIMITIVE_THUD}
+                if vib.areAllPrimitivesSupported([prims["click"], prims["tick"], prims["thud"]]):
+                    _haptic["P"] = prims
+                    _haptic["prims"] = True
+            except Exception:
+                print("HAPTIC primitives check failed:\n" + traceback.format_exc())
         _haptic["ready"] = True
-        print("HAPTIC READY, amplitude control: %s" % _haptic["amp"])
+        print("HAPTIC READY sdk=%s primitives=%s" % (sdk, _haptic["prims"]))
         return True
     except Exception:
         # Not on Android (e.g. Windows) or jnius missing: disable quietly, log once.
         print("HAPTIC INIT FAILED:\n" + traceback.format_exc())
         _haptic["failed"] = True
         return True
+
+
+def _haptic_effect(ms):
+    """Pick the crispest effect the phone supports. ms is only used as an intensity guide."""
+    E = _haptic["E"]
+    if E is None:
+        return None
+    # intensity 0.0 .. 1.0 from pulse length (20ms = light, 90ms = heavy)
+    k = max(0.0, min(1.0, (ms - 20) / 70.0))
+    if _haptic["prims"]:
+        P = _haptic["P"]
+        comp = E.startComposition()
+        if ms >= 85:
+            comp.addPrimitive(P["thud"], 1.0)
+        elif ms >= 55:
+            comp.addPrimitive(P["click"], 0.6 + 0.4 * k)
+        else:
+            comp.addPrimitive(P["click"], 0.35 + 0.5 * k)
+        return comp.compose()
+    if _haptic["sdk"] >= 29:
+        if ms >= 70:
+            return E.createPredefined(E.EFFECT_HEAVY_CLICK)
+        if ms >= 40:
+            return E.createPredefined(E.EFFECT_CLICK)
+        return E.createPredefined(E.EFFECT_TICK)
+    return E.createOneShot(max(10, min(40, ms)), 255)
 
 
 def trigger_haptic(duration_ms=25, event_scale=1.0):
@@ -371,12 +409,16 @@ def trigger_haptic(duration_ms=25, event_scale=1.0):
         _init_haptic()
         if not _haptic["ready"]:
             return
+    import time
+    now = time.monotonic()
+    if now - _haptic["last"] < 0.03:   # avoid mushy overlapping buzzes
+        return
+    _haptic["last"] = now
     try:
         vib = _haptic["vibrator"]
-        E = _haptic["effect_cls"]
         attrs = _haptic["attrs"]
-        if E is not None:
-            effect = E.createOneShot(ms, 255 if _haptic["amp"] else E.DEFAULT_AMPLITUDE)
+        effect = _haptic_effect(ms)
+        if effect is not None:
             if attrs is not None:
                 vib.vibrate(effect, attrs)
             else:
@@ -4318,7 +4360,7 @@ def run_game():
 
 
 def main():
-    print("PENFIGHT haptic build v3 (media usage) starting")
+    print("PENFIGHT haptic build v4 (crisp effects) starting")
     trigger_haptic(150, 1.0)  # startup self-test buzz (remove once haptics are confirmed)
     try:
         run_game()
