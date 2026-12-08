@@ -321,6 +321,46 @@ HAPTIC_SUDDEN_DEATH_MS = 60   # Desk edge breaking in Sudden Death
 HAPTIC_RING_OUT_MS = 90       # Pen knocked off the desk
 
 
+def _settings_filepath():
+    try:
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    except Exception:
+        base_dir = os.getcwd()
+    return os.path.join(base_dir, "penfight_settings.json")
+
+
+def _load_haptics_setting():
+    try:
+        p = _settings_filepath()
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("haptics_on"), bool):
+                return data["haptics_on"]
+    except Exception:
+        pass
+    return True
+
+
+def _save_haptics_setting(value):
+    try:
+        with open(_settings_filepath(), "w", encoding="utf-8") as f:
+            json.dump({"haptics_on": bool(value)}, f)
+    except Exception:
+        pass
+
+
+HAPTICS_ENABLED = _load_haptics_setting()
+
+
+def toggle_haptics():
+    global HAPTICS_ENABLED
+    HAPTICS_ENABLED = not HAPTICS_ENABLED
+    _save_haptics_setting(HAPTICS_ENABLED)
+    if HAPTICS_ENABLED:
+        trigger_haptic(45, 1.0)   # confirmation click when switching back on
+
+
 _haptic = {"ready": False, "failed": False, "vibrator": None, "E": None, "attrs": None,
            "sdk": 0, "prims": False, "P": None, "last": 0.0, "activity": None, "fx": {}}
 
@@ -467,7 +507,7 @@ def _haptic_play_rest(steps):
 
 
 def trigger_haptic(duration_ms=25, event_scale=1.0, pen_id=None, kind=None):
-    if HAPTIC_SENSITIVITY <= 0.0 or float(event_scale) <= 0.0:
+    if not HAPTICS_ENABLED or HAPTIC_SENSITIVITY <= 0.0 or float(event_scale) <= 0.0:
         return
     ms = int(round(max(1.0, float(duration_ms)) * float(event_scale) * float(HAPTIC_SENSITIVITY)))
     if ms < 8:
@@ -2460,6 +2500,20 @@ def draw_blackboard_menu(surface, mouse_pos, mode_rects, opp_rects, rules_btn_re
     r_lbl = chalk_pill_font.render("CLASS RULES", True, (255, 225, 110) if r_hov else chalk_white)
     surface.blit(r_lbl, r_lbl.get_rect(center=rules_btn_rect.center))
 
+    h_on = HAPTICS_ENABLED
+    h_hov = HAPTIC_BTN_RECT.collidepoint(mouse_pos)
+    h_col = (255, 225, 110) if h_hov else (chalk_white if h_on else (150, 160, 155))
+    if h_hov:
+        hl2 = pygame.Surface((HAPTIC_BTN_RECT.width, HAPTIC_BTN_RECT.height), pygame.SRCALPHA)
+        hl2.fill((255, 255, 255, 20))
+        surface.blit(hl2, HAPTIC_BTN_RECT.topleft)
+    draw_chalk_rect(surface, HAPTIC_BTN_RECT, h_col, width=3 if h_hov else 2)
+    h_lbl = chalk_rules_sub.render("VIBRATION: ON" if h_on else "VIBRATION: OFF", True, h_col)
+    h_rect = h_lbl.get_rect(center=HAPTIC_BTN_RECT.center)
+    surface.blit(h_lbl, h_rect)
+    if not h_on:   # chalk strike-through when switched off
+        pygame.draw.line(surface, h_col, (h_rect.left - 4, h_rect.centery + 1), (h_rect.right + 4, h_rect.centery - 1), 2)
+
     for i, m in enumerate(MODES):
         rect = mode_rects[i]
         hovered = rect.collidepoint(mouse_pos)
@@ -3693,6 +3747,7 @@ OPP_RECTS = [pygame.Rect(OPP_START_X + i * (OPP_W + OPP_GAP), 516, OPP_W, OPP_H)
 
 REPORT_SLIP_RECT = pygame.Rect(WIDTH // 2 + 40, 24, 240, 110)
 RULES_BTN_RECT = pygame.Rect(WIDTH - 246, 30, 196, 46)
+HAPTIC_BTN_RECT = pygame.Rect(WIDTH - 246, 86, 196, 40)
 
 REPORT_BACK_RECT = pygame.Rect(WIDTH - 244, 24, 146, 44)
 RESET_STATS_BTN_RECT = pygame.Rect(WIDTH - 252, 490, 152, 34)
@@ -3779,6 +3834,8 @@ def run_game():
                         rules_active_tab = 0
                         rules_selected_item = None
                         start_duster_wipe("RULES")
+                    elif HAPTIC_BTN_RECT.collidepoint(ev_pos):
+                        toggle_haptics()
                     else:
                         for i, r in enumerate(OPP_RECTS):
                             if r.collidepoint(ev_pos):
@@ -4494,7 +4551,7 @@ def run_game():
 
 
 def main():
-    print("PENFIGHT haptic build v11 (per-pen feel, desk thud) starting")
+    print("PENFIGHT haptic build v12 (haptics toggle) starting")
     _init_haptic()  # must happen on the main thread (see note in _haptic_run_test)
     if HAPTIC_TEST:
         import threading
