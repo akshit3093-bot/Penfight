@@ -322,7 +322,7 @@ HAPTIC_RING_OUT_MS = 90       # Pen knocked off the desk
 
 
 _haptic = {"ready": False, "failed": False, "vibrator": None, "E": None, "attrs": None,
-           "sdk": 0, "prims": False, "P": None, "last": 0.0, "activity": None}
+           "sdk": 0, "prims": False, "P": None, "last": 0.0, "activity": None, "fx": {}}
 
 
 def _init_haptic():
@@ -360,17 +360,46 @@ def _init_haptic():
                           "thud": P.PRIMITIVE_THUD, "low_tick": P.PRIMITIVE_LOW_TICK,
                           "quick_rise": P.PRIMITIVE_QUICK_RISE, "quick_fall": P.PRIMITIVE_QUICK_FALL}
                 ok = {}
+                err_logged = False
                 for name, const in wanted.items():
+                    supported = None
                     try:
-                        if vib.areAllPrimitivesSupported([const]):
-                            ok[name] = const
+                        supported = bool(vib.areAllPrimitivesSupported([const]))
                     except Exception:
-                        pass
+                        if not err_logged:
+                            err_logged = True
+                            print("HAPTIC areAllPrimitivesSupported error:\n" + traceback.format_exc())
+                    if supported is None and sdk >= 31:
+                        try:
+                            supported = bool(vib.arePrimitivesSupported([const])[0])
+                        except Exception:
+                            print("HAPTIC arePrimitivesSupported error:\n" + traceback.format_exc())
+                    if supported:
+                        ok[name] = const
+                    print("HAPTIC primitive %s supported=%s" % (name, supported))
                 _haptic["P"] = ok
                 _haptic["prims"] = "click" in ok
                 print("HAPTIC primitives supported: %s" % sorted(ok.keys()))
             except Exception:
                 print("HAPTIC primitives check failed:\n" + traceback.format_exc())
+        E = _haptic["E"]
+        if E is not None:
+            try:
+                fx = {}
+                if sdk >= 29:
+                    fx["tick"] = E.createPredefined(E.EFFECT_TICK)
+                    fx["click"] = E.createPredefined(E.EFFECT_CLICK)
+                    fx["heavy"] = E.createPredefined(E.EFFECT_HEAVY_CLICK)
+                else:
+                    fx["tick"] = E.createOneShot(10, 255)
+                    fx["click"] = E.createOneShot(20, 255)
+                    fx["heavy"] = E.createOneShot(35, 255)
+                fx["soft"] = E.createOneShot(22, 90)                                   # dull, padded tap
+                fx["rumble"] = E.createWaveform([0, 45, 25, 40], [0, 210, 0, 110], -1)  # low boom tail
+                fx["boom"] = E.createWaveform([0, 70, 30, 60, 30, 45], [0, 235, 0, 175, 0, 110], -1)  # longer, heavier boom
+                _haptic["fx"] = fx
+            except Exception:
+                print("HAPTIC effect build failed:\n" + traceback.format_exc())
         _haptic["ready"] = True
         print("HAPTIC READY sdk=%s primitives=%s" % (sdk, _haptic["prims"]))
         return True
@@ -381,36 +410,63 @@ def _init_haptic():
         return True
 
 
-def _haptic_effect(ms):
-    """Pick the crispest effect the phone supports. ms is only used as an intensity guide."""
-    E = _haptic["E"]
-    if E is None:
-        return None
-    # intensity 0.0 .. 1.0 from pulse length (20ms = light, 90ms = heavy)
-    k = max(0.0, min(1.0, (ms - 20) / 70.0))
-    if _haptic["prims"]:
-        P = _haptic["P"]
-        comp = E.startComposition()
-        if ms >= 85:
-            if "thud" in P:
-                comp.addPrimitive(P["thud"], 1.0)
-            else:
-                comp.addPrimitive(P["click"], 1.0)
-        elif ms >= 55:
-            comp.addPrimitive(P["click"], 0.6 + 0.4 * k)
-        else:
-            comp.addPrimitive(P.get("tick", P["click"]), 0.45 + 0.5 * k)
-        return comp.compose()
-    if _haptic["sdk"] >= 29:
-        if ms >= 70:
-            return E.createPredefined(E.EFFECT_HEAVY_CLICK)
-        if ms >= 40:
-            return E.createPredefined(E.EFFECT_CLICK)
-        return E.createPredefined(E.EFFECT_TICK)
-    return E.createOneShot(max(10, min(40, ms)), 255)
+# Per-pen "feel". Each entry is a list of (start_offset_ms, effect) steps for
+# light / medium / hard hits. Effects: tick (sharp, tiny), click, heavy (big click),
+# soft (dull padded tap), rumble (low boom tail).
+HAPTIC_PEN_FEEL = {
+    "045_fine":    {"light": [(0, "tick")], "mid": [(0, "tick")], "hard": [(0, "click")]},
+    "perm_marker": {"light": [(0, "click")], "mid": [(0, "click")], "hard": [(0, "heavy")]},
+    "rubber_grip": {"light": [(0, "soft")], "mid": [(0, "click"), (70, "tick")],
+                    "hard": [(0, "heavy"), (75, "click"), (150, "tick")]},     # bouncy echoes
+    "highlighter": {"light": [(0, "soft")], "mid": [(0, "tick")], "hard": [(0, "click")]},
+    "compass":     {"light": [(0, "tick")], "mid": [(0, "tick"), (45, "tick")],
+                    "hard": [(0, "click"), (50, "tick")]},                      # metallic ting-ting
+    "chalk":       {"light": [(0, "tick"), (40, "tick")],
+                    "mid": [(0, "tick"), (35, "tick"), (70, "tick")],
+                    "hard": [(0, "click"), (40, "tick"), (75, "tick")]},        # crumbly
+    "eraser":      {"light": [(0, "soft")], "mid": [(0, "click")],
+                    "hard": [(0, "click"), (60, "soft")]},                      # dull thump
+}
+
+# Special events (same for every pen)
+HAPTIC_EVENT_FEEL = {
+    "thud":  [(0, "heavy"), (45, "rumble")],        # pen knocked off the desk: big thud
+    "crack": [(0, "heavy"), (45, "tick")],          # chalk snapping
+    "desk":  [(0, "heavy"), (40, "boom")],          # sudden-death desk break: even bigger thud
+}
 
 
-def trigger_haptic(duration_ms=25, event_scale=1.0):
+def _haptic_steps(ms, pen_id, kind):
+    if kind in HAPTIC_EVENT_FEEL:
+        return HAPTIC_EVENT_FEEL[kind]
+    bucket = "light" if ms < 40 else ("mid" if ms < 70 else "hard")
+    feel = HAPTIC_PEN_FEEL.get(pen_id)
+    if feel is not None:
+        return feel[bucket]
+    return [(0, {"light": "tick", "mid": "click", "hard": "heavy"}[bucket])]
+
+
+def _haptic_play_rest(steps):
+    import time
+    try:
+        vib = _haptic["vibrator"]
+        attrs = _haptic["attrs"]
+        fx = _haptic["fx"]
+        t0 = steps[0][0]
+        elapsed = 0.0
+        for off, key in steps[1:]:
+            wait = (off - t0 - elapsed) / 1000.0
+            if wait > 0:
+                time.sleep(wait)
+                elapsed += wait * 1000.0
+            eff = fx.get(key)
+            if eff is not None:
+                vib.vibrate(eff, attrs) if attrs is not None else vib.vibrate(eff)
+    except Exception:
+        print("HAPTIC sequence failed:\n" + traceback.format_exc())
+
+
+def trigger_haptic(duration_ms=25, event_scale=1.0, pen_id=None, kind=None):
     if HAPTIC_SENSITIVITY <= 0.0 or float(event_scale) <= 0.0:
         return
     ms = int(round(max(1.0, float(duration_ms)) * float(event_scale) * float(HAPTIC_SENSITIVITY)))
@@ -425,28 +481,33 @@ def trigger_haptic(duration_ms=25, event_scale=1.0):
             return
     import time
     now = time.monotonic()
-    if now - _haptic["last"] < 0.03:   # avoid mushy overlapping buzzes
+    if now - _haptic["last"] < 0.03 and kind is None:   # skip mushy overlaps (never skip big events)
         return
     _haptic["last"] = now
     try:
+        steps = _haptic_steps(ms, pen_id, kind)
+        fx = _haptic["fx"]
         vib = _haptic["vibrator"]
         attrs = _haptic["attrs"]
-        effect = _haptic_effect(ms)
-        if effect is not None:
-            if attrs is not None:
-                vib.vibrate(effect, attrs)
-            else:
-                vib.vibrate(effect)
-        elif attrs is not None:
-            vib.vibrate(ms, attrs)
+        first = fx.get(steps[0][1])
+        _haptic["n"] = _haptic.get("n", 0) + 1
+        if _haptic["n"] <= 6:
+            print("HAPTIC fire #%d ms=%d pen=%s kind=%s steps=%s" % (_haptic["n"], ms, pen_id, kind, steps))
+        if first is None:
+            return
+        if attrs is not None:
+            vib.vibrate(first, attrs)
         else:
-            vib.vibrate(ms)
+            vib.vibrate(first)
+        if len(steps) > 1:
+            import threading
+            threading.Thread(target=_haptic_play_rest, args=(steps,), daemon=True).start()
     except Exception:
         print("HAPTIC FAILED:\n" + traceback.format_exc())
         _haptic["failed"] = True
 
 
-HAPTIC_TEST = True   # plays a numbered set of sample vibrations at launch; set False once chosen
+HAPTIC_TEST = False  # plays a numbered set of sample vibrations at launch; set False once chosen
 
 
 def _haptic_run_test():
@@ -2099,14 +2160,17 @@ def fx_on_hit(cx, cy, hit_impulse, pen_a, pen_b):
         fx_burst(cx, cy, count, col, spd=185.0 + min(275.0, hit_val))
         fx_state["shake"] = min(9.0, fx_state["shake"] + hit_val / 58.0)
         hit_ms = min(HAPTIC_HIT_MAX_MS, int(HAPTIC_HIT_BASE_MS + hit_val / 18.0))
-        trigger_haptic(hit_ms, event_scale=1.0 if not same_owner else 0.75)
+        _ma = pen_a["spec"].get("mass", 0.0)
+        _mb = pen_b["spec"].get("mass", 0.0)
+        _pid = (pen_a if _ma >= _mb else pen_b)["spec"].get("id")
+        trigger_haptic(hit_ms, event_scale=1.0 if not same_owner else 0.75, pen_id=_pid)
 
 
 def fx_on_knock(pen):
     bx, by = pen["body"].position.x, pen["body"].position.y
     fx_burst(bx, by, 22, pen["theme"]["primary"], spd=380.0)
     fx_state["shake"] = 10.0
-    trigger_haptic(HAPTIC_RING_OUT_MS, event_scale=1.0)
+    trigger_haptic(HAPTIC_RING_OUT_MS, event_scale=1.0, kind="thud")
 
 
 def create_comic_ringout_bubble(world_pos, is_self_out=False, is_double_out=False, is_half_chalk=False):
@@ -3311,7 +3375,7 @@ def trigger_sudden_death_edge_break(surf_spec):
         fx_burst((prev_rect.right + new_rect.right) * 0.5, y, 3, random.choice(wood_cols), spd=175.0)
 
     fx_state["shake"] = max(fx_state["shake"], 9.5)
-    trigger_haptic(HAPTIC_SUDDEN_DEATH_MS, event_scale=min(1.4, 0.9 + sudden_death_stage * 0.1))
+    trigger_haptic(HAPTIC_SUDDEN_DEATH_MS, event_scale=min(1.4, 0.9 + sudden_death_stage * 0.1), kind="desk")
     if sudden_death_stage == 1:
         fx_floater("SUDDEN DEATH! DESK BREAKING!", WIDTH // 2, new_rect.top - 18, (255, 115, 95))
     else:
@@ -4068,7 +4132,7 @@ def run_game():
                                             fx_burst(px_a, py_a, 18, (255, 250, 240), spd=240.0)
                                             fx_floater("SNAP! 2 pieces", px_a, py_a - 36, (255, 250, 240))
                                             fx_state["shake"] = max(fx_state["shake"], 7.0)
-                                            trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0)
+                                            trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0, kind="crack")
                                             h1, h2 = spawn_chalk_split_halves(pa)
                                             for h in (h1, h2):
                                                 h["out"] = False
@@ -4094,7 +4158,7 @@ def run_game():
                                             fx_burst(px_b, py_b, 18, (255, 250, 240), spd=240.0)
                                             fx_floater("SNAP! 2 pieces", px_b, py_b - 36, (255, 250, 240))
                                             fx_state["shake"] = max(fx_state["shake"], 7.0)
-                                            trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0)
+                                            trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0, kind="crack")
                                             h1, h2 = spawn_chalk_split_halves(pb)
                                             for h in (h1, h2):
                                                 h["out"] = False
@@ -4430,7 +4494,7 @@ def run_game():
 
 
 def main():
-    print("PENFIGHT haptic build v7 (main-thread init) starting")
+    print("PENFIGHT haptic build v11 (per-pen feel, desk thud) starting")
     _init_haptic()  # must happen on the main thread (see note in _haptic_run_test)
     if HAPTIC_TEST:
         import threading
