@@ -5,7 +5,7 @@ package.domain = org.snapster
 source.dir = .
 source.include_exts = py
 version = 1.0
-requirements = python3==3.11.5,hostpython3==3.11.5,pygame,pyjnius,six
+requirements = python3==3.10.12,hostpython3==3.10.12,pygame,pyjnius,six
 android.permissions = VIBRATE
 orientation = landscape
 fullscreen = 1
