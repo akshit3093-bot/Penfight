@@ -350,14 +350,24 @@ def _init_haptic():
             _haptic["attrs"] = AAB().setUsage(AA.USAGE_MEDIA).build()
         except Exception:
             print("HAPTIC attrs failed:\n" + traceback.format_exc())
-        # Crisp "haptic engine" primitives (Android 11+, needs hardware support)
+        # Crisp "haptic engine" primitives (Android 11+). Check each one separately:
+        # a phone can support click/tick but not thud, and an all-or-nothing check hides that.
         if sdk >= 30:
             try:
                 P = autoclass("android.os.VibrationEffect$Composition")
-                prims = {"click": P.PRIMITIVE_CLICK, "tick": P.PRIMITIVE_TICK, "thud": P.PRIMITIVE_THUD}
-                if vib.areAllPrimitivesSupported([prims["click"], prims["tick"], prims["thud"]]):
-                    _haptic["P"] = prims
-                    _haptic["prims"] = True
+                wanted = {"click": P.PRIMITIVE_CLICK, "tick": P.PRIMITIVE_TICK,
+                          "thud": P.PRIMITIVE_THUD, "low_tick": P.PRIMITIVE_LOW_TICK,
+                          "quick_rise": P.PRIMITIVE_QUICK_RISE, "quick_fall": P.PRIMITIVE_QUICK_FALL}
+                ok = {}
+                for name, const in wanted.items():
+                    try:
+                        if vib.areAllPrimitivesSupported([const]):
+                            ok[name] = const
+                    except Exception:
+                        pass
+                _haptic["P"] = ok
+                _haptic["prims"] = "click" in ok
+                print("HAPTIC primitives supported: %s" % sorted(ok.keys()))
             except Exception:
                 print("HAPTIC primitives check failed:\n" + traceback.format_exc())
         _haptic["ready"] = True
@@ -381,11 +391,14 @@ def _haptic_effect(ms):
         P = _haptic["P"]
         comp = E.startComposition()
         if ms >= 85:
-            comp.addPrimitive(P["thud"], 1.0)
+            if "thud" in P:
+                comp.addPrimitive(P["thud"], 1.0)
+            else:
+                comp.addPrimitive(P["click"], 1.0)
         elif ms >= 55:
             comp.addPrimitive(P["click"], 0.6 + 0.4 * k)
         else:
-            comp.addPrimitive(P["click"], 0.35 + 0.5 * k)
+            comp.addPrimitive(P.get("tick", P["click"]), 0.45 + 0.5 * k)
         return comp.compose()
     if _haptic["sdk"] >= 29:
         if ms >= 70:
@@ -430,6 +443,59 @@ def trigger_haptic(duration_ms=25, event_scale=1.0):
     except Exception:
         print("HAPTIC FAILED:\n" + traceback.format_exc())
         _haptic["failed"] = True
+
+
+HAPTIC_TEST = True   # plays a numbered set of sample vibrations at launch; set False once chosen
+
+
+def _haptic_run_test():
+    import time
+    try:
+        while not _haptic["ready"] and not _haptic["failed"]:
+            _init_haptic()
+            time.sleep(0.2)
+        if _haptic["failed"]:
+            return
+        from jnius import autoclass
+        vib = _haptic["vibrator"]
+        attrs = _haptic["attrs"]
+        E = _haptic["E"]
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        time.sleep(2.0)
+        print("HAPTIC TEST start, amplitude control: %s" % vib.hasAmplitudeControl())
+        tests = []
+        if _haptic["sdk"] >= 29:
+            tests.append(("1 system TICK", lambda: vib.vibrate(E.createPredefined(E.EFFECT_TICK), attrs)))
+            tests.append(("2 system CLICK", lambda: vib.vibrate(E.createPredefined(E.EFFECT_CLICK), attrs)))
+            tests.append(("3 system HEAVY_CLICK", lambda: vib.vibrate(E.createPredefined(E.EFFECT_HEAVY_CLICK), attrs)))
+        P = _haptic["P"] or {}
+        def _prim(name, scale):
+            def go():
+                vib.vibrate(E.startComposition().addPrimitive(P[name], scale).compose(), attrs)
+            return go
+        for i, (nm, sc) in enumerate([("click", 0.5), ("click", 1.0), ("tick", 0.8), ("thud", 1.0), ("low_tick", 1.0)]):
+            if nm in P:
+                tests.append(("P%d primitive %s %.1f" % (i + 1, nm.upper(), sc), _prim(nm, sc)))
+        tests.append(("4 short 12ms full", lambda: vib.vibrate(E.createOneShot(12, 255), attrs)))
+        tests.append(("5 short 25ms full", lambda: vib.vibrate(E.createOneShot(25, 255), attrs)))
+        tests.append(("6 double tap 12+12ms", lambda: vib.vibrate(E.createWaveform([0, 12, 30, 12], [0, 255, 0, 255], -1), attrs)))
+        tests.append(("7 old buzz 40ms", lambda: vib.vibrate(E.createOneShot(40, 255), attrs)))
+        def _view_haptic(const):
+            def go():
+                PythonActivity.mActivity.getWindow().getDecorView().performHapticFeedback(const)
+            return go
+        tests.append(("8 view VIRTUAL_KEY", _view_haptic(1)))
+        tests.append(("9 view CONFIRM", _view_haptic(16)))
+        for label, fn in tests:
+            time.sleep(1.2)
+            print("HAPTIC TEST " + label)
+            try:
+                fn()
+            except Exception:
+                print("HAPTIC TEST FAILED " + label + "\n" + traceback.format_exc())
+        print("HAPTIC TEST done")
+    except Exception:
+        print("HAPTIC TEST error:\n" + traceback.format_exc())
 
 
 def _shade_color(color, delta):
@@ -4360,8 +4426,10 @@ def run_game():
 
 
 def main():
-    print("PENFIGHT haptic build v4 (crisp effects) starting")
-    trigger_haptic(150, 1.0)  # startup self-test buzz (remove once haptics are confirmed)
+    print("PENFIGHT haptic build v6 (pixel primitives) starting")
+    if HAPTIC_TEST:
+        import threading
+        threading.Thread(target=_haptic_run_test, daemon=True).start()
     try:
         run_game()
     except Exception:
