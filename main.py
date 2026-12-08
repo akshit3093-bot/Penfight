@@ -322,7 +322,7 @@ HAPTIC_RING_OUT_MS = 90       # Pen knocked off the desk
 
 
 _haptic = {"ready": False, "failed": False, "vibrator": None, "E": None, "attrs": None,
-           "sdk": 0, "prims": False, "P": None, "last": 0.0}
+           "sdk": 0, "prims": False, "P": None, "last": 0.0, "activity": None}
 
 
 def _init_haptic():
@@ -339,6 +339,7 @@ def _init_haptic():
             _haptic["failed"] = True
             return True
         _haptic["vibrator"] = vib
+        _haptic["activity"] = activity
         sdk = autoclass("android.os.Build$VERSION").SDK_INT
         _haptic["sdk"] = sdk
         if sdk >= 26:
@@ -451,16 +452,19 @@ HAPTIC_TEST = True   # plays a numbered set of sample vibrations at launch; set 
 def _haptic_run_test():
     import time
     try:
-        while not _haptic["ready"] and not _haptic["failed"]:
-            _init_haptic()
+        # NOTE: never call autoclass() for app classes here. This is a side thread, and Android
+        # threads started from Python cannot find app classes (ClassNotFoundException).
+        # Everything needed was resolved on the main thread in _init_haptic().
+        waited = 0.0
+        while not _haptic["ready"] and not _haptic["failed"] and waited < 20.0:
             time.sleep(0.2)
-        if _haptic["failed"]:
+            waited += 0.2
+        if not _haptic["ready"]:
             return
-        from jnius import autoclass
         vib = _haptic["vibrator"]
         attrs = _haptic["attrs"]
         E = _haptic["E"]
-        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        activity = _haptic["activity"]
         time.sleep(2.0)
         print("HAPTIC TEST start, amplitude control: %s" % vib.hasAmplitudeControl())
         tests = []
@@ -482,7 +486,7 @@ def _haptic_run_test():
         tests.append(("7 old buzz 40ms", lambda: vib.vibrate(E.createOneShot(40, 255), attrs)))
         def _view_haptic(const):
             def go():
-                PythonActivity.mActivity.getWindow().getDecorView().performHapticFeedback(const)
+                activity.getWindow().getDecorView().performHapticFeedback(const)
             return go
         tests.append(("8 view VIRTUAL_KEY", _view_haptic(1)))
         tests.append(("9 view CONFIRM", _view_haptic(16)))
@@ -4426,7 +4430,8 @@ def run_game():
 
 
 def main():
-    print("PENFIGHT haptic build v6 (pixel primitives) starting")
+    print("PENFIGHT haptic build v7 (main-thread init) starting")
+    _init_haptic()  # must happen on the main thread (see note in _haptic_run_test)
     if HAPTIC_TEST:
         import threading
         threading.Thread(target=_haptic_run_test, daemon=True).start()
