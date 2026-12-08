@@ -321,7 +321,7 @@ HAPTIC_SUDDEN_DEATH_MS = 60   # Desk edge breaking in Sudden Death
 HAPTIC_RING_OUT_MS = 90       # Pen knocked off the desk
 
 
-_haptic = {"ready": False, "failed": False, "vibrator": None, "effect_cls": None, "amp": False}
+_haptic = {"ready": False, "failed": False, "vibrator": None, "effect_cls": None, "amp": False, "attrs": None}
 
 
 def _init_haptic():
@@ -340,6 +340,13 @@ def _init_haptic():
         _haptic["vibrator"] = vib
         if autoclass("android.os.Build$VERSION").SDK_INT >= 26:
             _haptic["effect_cls"] = autoclass("android.os.VibrationEffect")
+        try:
+            AA = autoclass("android.media.AudioAttributes")
+            AAB = autoclass("android.media.AudioAttributes$Builder")
+            # USAGE_MEDIA: follows the "media vibration" setting, not "touch feedback"
+            _haptic["attrs"] = AAB().setUsage(AA.USAGE_MEDIA).build()
+        except Exception:
+            print("HAPTIC attrs failed:\n" + traceback.format_exc())
         _haptic["amp"] = bool(_haptic["effect_cls"] is not None and vib.hasAmplitudeControl())
         _haptic["ready"] = True
         print("HAPTIC READY, amplitude control: %s" % _haptic["amp"])
@@ -367,8 +374,15 @@ def trigger_haptic(duration_ms=25, event_scale=1.0):
     try:
         vib = _haptic["vibrator"]
         E = _haptic["effect_cls"]
+        attrs = _haptic["attrs"]
         if E is not None:
-            vib.vibrate(E.createOneShot(ms, 255 if _haptic["amp"] else E.DEFAULT_AMPLITUDE))
+            effect = E.createOneShot(ms, 255 if _haptic["amp"] else E.DEFAULT_AMPLITUDE)
+            if attrs is not None:
+                vib.vibrate(effect, attrs)
+            else:
+                vib.vibrate(effect)
+        elif attrs is not None:
+            vib.vibrate(ms, attrs)
         else:
             vib.vibrate(ms)
     except Exception:
@@ -4304,7 +4318,7 @@ def run_game():
 
 
 def main():
-    print("PENFIGHT haptic build v2 starting")
+    print("PENFIGHT haptic build v3 (media usage) starting")
     trigger_haptic(150, 1.0)  # startup self-test buzz (remove once haptics are confirmed)
     try:
         run_game()
