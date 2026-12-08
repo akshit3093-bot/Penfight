@@ -313,15 +313,15 @@ SUDDEN_DEATH_MIN_H = 170
 
 # --- Haptic Sensitivity & Per-Event Knobs (Android) ---
 HAPTIC_SENSITIVITY = 1.0      # 0.0 = off, 1.0 = normal, >1.0 = stronger/longer pulse
-HAPTIC_FLICK_MS = 20          # Flick release tap
-HAPTIC_HIT_BASE_MS = 18       # Base duration for solid pen-to-pen collisions
-HAPTIC_HIT_MAX_MS = 45        # Cap for hardest collisions
-HAPTIC_CHALK_SPLIT_MS = 45    # Chalk snapping into two pieces
-HAPTIC_SUDDEN_DEATH_MS = 40   # Desk edge breaking in Sudden Death
-HAPTIC_RING_OUT_MS = 55       # Pen knocked off the desk
+HAPTIC_FLICK_MS = 35          # Flick release tap
+HAPTIC_HIT_BASE_MS = 30       # Base duration for solid pen-to-pen collisions
+HAPTIC_HIT_MAX_MS = 70        # Cap for hardest collisions
+HAPTIC_CHALK_SPLIT_MS = 70    # Chalk snapping into two pieces
+HAPTIC_SUDDEN_DEATH_MS = 60   # Desk edge breaking in Sudden Death
+HAPTIC_RING_OUT_MS = 90       # Pen knocked off the desk
 
 
-_haptic = {"ready": False, "failed": False, "vibrator": None, "effect_cls": None}
+_haptic = {"ready": False, "failed": False, "vibrator": None, "effect_cls": None, "amp": False}
 
 
 def _init_haptic():
@@ -340,7 +340,9 @@ def _init_haptic():
         _haptic["vibrator"] = vib
         if autoclass("android.os.Build$VERSION").SDK_INT >= 26:
             _haptic["effect_cls"] = autoclass("android.os.VibrationEffect")
+        _haptic["amp"] = bool(_haptic["effect_cls"] is not None and vib.hasAmplitudeControl())
         _haptic["ready"] = True
+        print("HAPTIC READY, amplitude control: %s" % _haptic["amp"])
         return True
     except Exception:
         # Not on Android (e.g. Windows) or jnius missing: disable quietly, log once.
@@ -366,7 +368,7 @@ def trigger_haptic(duration_ms=25, event_scale=1.0):
         vib = _haptic["vibrator"]
         E = _haptic["effect_cls"]
         if E is not None:
-            vib.vibrate(E.createOneShot(ms, E.DEFAULT_AMPLITUDE))
+            vib.vibrate(E.createOneShot(ms, 255 if _haptic["amp"] else E.DEFAULT_AMPLITUDE))
         else:
             vib.vibrate(ms)
     except Exception:
@@ -4302,6 +4304,8 @@ def run_game():
 
 
 def main():
+    print("PENFIGHT haptic build v2 starting")
+    trigger_haptic(150, 1.0)  # startup self-test buzz (remove once haptics are confirmed)
     try:
         run_game()
     except Exception:
