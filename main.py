@@ -5,8 +5,29 @@ import json
 import os
 import traceback
 
+try:
+    from net import NetClient as _ExternalNetClient
+except Exception:
+    _ExternalNetClient = None
+
 pygame.init()
 WIDTH, HEIGHT = 1280, 640
+
+ONLINE_DEFAULT_URL = "ws://127.0.0.1:8765"
+ONLINE_LOBBY_BACK_RECT = pygame.Rect(24, 20, 130, 44)
+ONLINE_CREATE_RECT = pygame.Rect(WIDTH // 2 - 260, 225, 240, 62)
+ONLINE_JOIN_RECT = pygame.Rect(WIDTH // 2 + 20, 225, 240, 62)
+ONLINE_START_RECT = pygame.Rect(WIDTH // 2 - 175, 470, 350, 60)
+ONLINE_KEY_W, ONLINE_KEY_H = 62, 52
+ONLINE_KEY_GAP = 10
+ONLINE_KEY_START_X = (WIDTH - (ONLINE_KEY_W * 10 + ONLINE_KEY_GAP * 9)) // 2
+ONLINE_KEYPAD_CHARS = list("1234567890")
+ONLINE_KEY_RECTS = [
+    pygame.Rect(ONLINE_KEY_START_X + i * (ONLINE_KEY_W + ONLINE_KEY_GAP), 325, ONLINE_KEY_W, ONLINE_KEY_H)
+    for i in range(10)
+]
+ONLINE_CLR_RECT = pygame.Rect(WIDTH // 2 - 150, 392, 140, 44)
+ONLINE_BKSP_RECT = pygame.Rect(WIDTH // 2 + 10, 392, 140, 44)
 real_screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
 screen = pygame.Surface((WIDTH, HEIGHT), 0, 32)
 pygame.display.set_caption("Pen Fight")
@@ -1896,8 +1917,8 @@ def get_all_active_pens():
 
 # ---------- survival tier effects: hazards everywhere, solid obstacles, night ----------
 SURVIVAL_TIER_HAZARDS = 12
-SURVIVAL_TIER_OBSTACLES = 18
-SURVIVAL_TIER_NIGHT = 24
+SURVIVAL_TIER_OBSTACLES = 20
+SURVIVAL_TIER_NIGHT = 25
 SURVIVAL_TIER_CPU_FIRST = 30
 OBSTACLES = []
 OBSTACLE_KINDS = {"eraser": (84, 36), "case": (124, 44), "book": (96, 62)}
@@ -2308,7 +2329,7 @@ def simulate_cpu_shot(grab_pt, pull_vec, cap_on_state):
 
 
 def cpu_choose_item():
-    is_fp = (game_mode == "freeplay")
+    is_fp = (game_mode == "freeplay") and not online_mode_active
     pool = list(range(len(ALL_ITEMS))) if is_fp else list(alive_pens[1])
     if not pool:
         return 0
@@ -2790,6 +2811,72 @@ def draw_pinned_report_slip(surface, rect, hovered):
     surface.blit(cta_s, (rect.x + 14, rect.y + 79))
 
 
+online_mode_active = False
+online_net = None
+online_room_input = ""
+online_status_msg = "4 core pens • Fresh Hard Desk only"
+online_peer_ready = False
+online_local_slot = 0
+online_pending_picks = {}
+
+
+def _create_online_client(url=ONLINE_DEFAULT_URL):
+    if _ExternalNetClient is not None:
+        return _ExternalNetClient(url)
+    return None
+
+
+def draw_online_lobby(surface, mouse_pos):
+    surface.blit(FLOOR_BG_SURF, (0, 0))
+    draw_touch_button(surface, ONLINE_LOBBY_BACK_RECT, "< MENU", CARD_BG, (95, 105, 125))
+
+    hdr = title_font.render("ONLINE 1V1 LOBBY", True, (245, 245, 250))
+    surface.blit(hdr, hdr.get_rect(center=(WIDTH // 2, 52)))
+
+    sub = small_font.render(
+        f"Scope: 4 Core Pens • Fresh Hard Desk   |   Relay: {ONLINE_DEFAULT_URL}",
+        True,
+        (175, 210, 235),
+    )
+    surface.blit(sub, sub.get_rect(center=(WIDTH // 2, 92)))
+
+    code_box = pygame.Rect(WIDTH // 2 - 190, 122, 380, 74)
+    pygame.draw.rect(surface, (26, 34, 48), code_box, border_radius=12)
+    pygame.draw.rect(surface, (255, 225, 110), code_box, width=2, border_radius=12)
+    shown_code = online_net.room if (online_net and online_net.room) else (online_room_input or "----")
+    code_lbl = small_font.render("ROOM CODE", True, (165, 180, 200))
+    code_val = big_font.render(shown_code, True, (255, 235, 130))
+    surface.blit(code_lbl, code_lbl.get_rect(center=(code_box.centerx, code_box.y + 18)))
+    surface.blit(code_val, code_val.get_rect(center=(code_box.centerx, code_box.y + 48)))
+
+    c_hov = ONLINE_CREATE_RECT.collidepoint(mouse_pos)
+    j_hov = ONLINE_JOIN_RECT.collidepoint(mouse_pos)
+    draw_touch_button(surface, ONLINE_CREATE_RECT, "CREATE ROOM", (46, 120, 195) if c_hov else (34, 92, 155), (145, 210, 255))
+    draw_touch_button(surface, ONLINE_JOIN_RECT, "JOIN CODE", (46, 155, 98) if j_hov else (34, 118, 74), (110, 230, 160))
+
+    for idx, ch in enumerate(ONLINE_KEYPAD_CHARS):
+        kr = ONLINE_KEY_RECTS[idx]
+        draw_touch_button(surface, kr, ch, CARD_HOVER if kr.collidepoint(mouse_pos) else CARD_BG, (130, 150, 180))
+
+    draw_touch_button(surface, ONLINE_CLR_RECT, "CLEAR", CARD_BG, (130, 140, 160))
+    draw_touch_button(surface, ONLINE_BKSP_RECT, "BACKSPACE", CARD_BG, (130, 140, 160))
+
+    st_s = med_font.render(_fit_line_to_width(online_status_msg, med_font, WIDTH - 80), True, (255, 225, 110))
+    surface.blit(st_s, st_s.get_rect(center=(WIDTH // 2, 446)))
+
+    can_start = bool(online_peer_ready and online_net and online_net.player_idx == 0)
+    s_hov = can_start and ONLINE_START_RECT.collidepoint(mouse_pos)
+    start_lbl = "START ONLINE MATCH" if can_start else ("WAITING FOR HOST..." if online_peer_ready else "WAITING FOR 2ND PLAYER")
+    draw_touch_button(
+        surface,
+        ONLINE_START_RECT,
+        start_lbl,
+        (60, 185, 120) if s_hov else ((46, 155, 98) if can_start else (36, 42, 54)),
+        (110, 230, 160) if can_start else (80, 88, 104),
+        (255, 255, 255) if can_start else (140, 148, 162),
+    )
+
+
 def draw_blackboard_menu(surface, mouse_pos, mode_rects, opp_rects, rules_btn_rect, report_slip_rect):
     board_inner = draw_board_frame(surface)
 
@@ -2867,21 +2954,34 @@ def draw_blackboard_menu(surface, mouse_pos, mode_rects, opp_rects, rules_btn_re
         hl3.fill((255, 255, 255, 18))
         surface.blit(hl3, s_rect.topleft)
     draw_chalk_rect(surface, s_rect, s_acc if s_hov else chalk_dim, width=3 if s_hov else 2)
-    st = chalk_pill_font.render("SURVIVAL: LAST MAN STANDING", True, chalk_white)
-    surface.blit(st, (s_rect.x + 22, s_rect.y + 7))
-    stag = chalk_rules_sub.render("2 or 4 pens  •  endless waves  •  fallen pens revive every 5 waves", True, s_acc)
-    surface.blit(stag, (s_rect.x + 22, s_rect.y + 32))
-    best_txt = chalk_rules_sub.render(f"Best  2-pen: {SURV_BEST['2']}   4-pen: {SURV_BEST['4']}", True, chalk_dim)
-    surface.blit(best_txt, best_txt.get_rect(midright=(s_rect.right - (270 if SURV_RUN_INFO else 130), s_rect.centery)))
-    if SURV_RUN_INFO:
-        rs_hov = SURV_RESUME_RECT.collidepoint(mouse_pos)
-        draw_chalk_rect(surface, SURV_RESUME_RECT, (255, 225, 110) if rs_hov else chalk_white, width=3 if rs_hov else 2)
-        rs_txt = chalk_rules_sub.render(f"RESUME WAVE {SURV_RUN_INFO['wave']}", True, (255, 225, 110) if rs_hov else chalk_white)
-        surface.blit(rs_txt, rs_txt.get_rect(center=SURV_RESUME_RECT.center))
-    s_btn = pygame.Rect(s_rect.right - 108, s_rect.y + 10, 90, 36)
+    s_btn = pygame.Rect(s_rect.right - 92, s_rect.y + 10, 78, 36)
+    s_txt_max_w = max(40, s_btn.x - (s_rect.x + 14) - 8)
+    st = chalk_pill_font.render(_fit_line_to_width("SURVIVAL: LAST MAN STANDING", chalk_pill_font, s_txt_max_w), True, chalk_white)
+    surface.blit(st, (s_rect.x + 14, s_rect.y + 7))
+    stag_line = f"Best 2p:{SURV_BEST['2']} • 4p:{SURV_BEST['4']}  •  2 or 4 pens"
+    stag = chalk_rules_sub.render(_fit_line_to_width(stag_line, chalk_rules_sub, s_txt_max_w), True, s_acc)
+    surface.blit(stag, (s_rect.x + 14, s_rect.y + 32))
     draw_chalk_rect(surface, s_btn, s_acc if s_hov else chalk_dim, width=2)
     s_play = chalk_sub_font.render("PLAY", True, s_acc if s_hov else chalk_white)
     surface.blit(s_play, s_play.get_rect(center=s_btn.center))
+
+    o_rect = ONLINE_MENU_BTN_RECT
+    o_hov = o_rect.collidepoint(mouse_pos)
+    o_acc = (145, 210, 255)
+    if o_hov:
+        hl4 = pygame.Surface((o_rect.width, o_rect.height), pygame.SRCALPHA)
+        hl4.fill((255, 255, 255, 18))
+        surface.blit(hl4, o_rect.topleft)
+    draw_chalk_rect(surface, o_rect, o_acc if o_hov else chalk_dim, width=3 if o_hov else 2)
+    o_btn = pygame.Rect(o_rect.right - 92, o_rect.y + 10, 78, 36)
+    o_txt_max_w = max(40, o_btn.x - (o_rect.x + 14) - 8)
+    ot = chalk_pill_font.render(_fit_line_to_width("ONLINE 1V1", chalk_pill_font, o_txt_max_w), True, chalk_white)
+    surface.blit(ot, (o_rect.x + 14, o_rect.y + 7))
+    otag = chalk_rules_sub.render(_fit_line_to_width("4-digit code • 4 core pens • Hard Desk", chalk_rules_sub, o_txt_max_w), True, o_acc)
+    surface.blit(otag, (o_rect.x + 14, o_rect.y + 32))
+    draw_chalk_rect(surface, o_btn, o_acc if o_hov else chalk_dim, width=2)
+    o_go = chalk_sub_font.render("LOBBY", True, o_acc if o_hov else chalk_white)
+    surface.blit(o_go, o_go.get_rect(center=o_btn.center))
 
     opp_hdr = chalk_pill_font.render("OPPONENT:", True, chalk_dim)
     surface.blit(opp_hdr, (opp_rects[0].x - opp_hdr.get_width() - 14, opp_rects[0].centery - opp_hdr.get_height() // 2))
@@ -4079,6 +4179,7 @@ selected_idx = [None, None]
 select_queue = []
 open_box_player = None
 koth_holder = None
+collected_pens_by_player = {0: [], 1: []}
 collected_pens = []
 collected_tray_open = False
 
@@ -4233,7 +4334,8 @@ def is_cpu_turn():
 
 
 def enter_mode_setup(mode_id):
-    global game_mode, selected_surface_idx, best_of_target, screen_state, sudden_death_stage, current_mode
+    global game_mode, selected_surface_idx, best_of_target, screen_state, sudden_death_stage, current_mode, online_mode_active
+    online_mode_active = False
     sudden_death_stage = 0
     current_mode = make_mode(mode_id)
     game_mode = current_mode.id
@@ -4254,8 +4356,8 @@ SURVIVAL_SPECIAL_FROM_WAVE = 13
 SURVIVAL_SKIP = {4: (15, 2), 2: (10, 1)}
 BOOSTER_KINDS = ("power", "speed", "position")
 BOOSTER_NAMES = {"power": "POWER RUSH", "speed": "WET DESK", "position": "PROTRACTOR"}
-SURVIVAL_TIERS = [(36, "SUMMER CAMP"), (30, "SUSPENSION"), (24, "NIGHT CLASS"),
-                  (18, "AFTER SCHOOL HOURS"), (12, "EXTRA CLASS"), (1, "CLASS TIME")]
+SURVIVAL_TIERS = [(100, "SUMMER CAMP"), (60, "SUSPENSION"), (45, "NIGHT CLASS"),
+                  (35, "AFTER SCHOOL HOURS"), (20, "EXTRA CLASS"), (1, "CLASS TIME")]
 
 
 def survival_tier(wave):
@@ -4389,8 +4491,8 @@ def survival_level_for_wave(wave):
     return "backbencher"
 
 
-SURVIVAL_TIER_NOTES = {12: "HAZARDS ON EVERY DESK", 18: "SOLID OBSTACLES APPEAR", 24: "LIGHTS DIMMED",
-                       30: "CPU ALWAYS FLICKS FIRST", 36: "EVERYTHING AT ONCE - GOOD LUCK"}
+SURVIVAL_TIER_NOTES = {12: "HAZARDS ON EVERY DESK", 20: "SOLID OBSTACLES APPEAR", 25: "LIGHTS DIMMED",
+                       30: "CPU ALWAYS FLICKS FIRST", 350: "EVERYTHING AT ONCE - GOOD LUCK"}
 
 
 def survival_prepare_desk(avoid_points):
@@ -4822,7 +4924,8 @@ def survival_load_run():
 
 
 def survival_resume_run():
-    global opponent_mode, round_banner, selected_surface_idx, game_mode, screen_state, open_box_player, current_mode
+    global opponent_mode, round_banner, selected_surface_idx, game_mode, screen_state, open_box_player, current_mode, online_mode_active
+    online_mode_active = False
     d = survival_load_run()
     if d is None:
         survival_clear_run()
@@ -5022,7 +5125,7 @@ class KnockoutMode(ArcadeBoxMode):
 
     def _after_elimination(self, l_idx):
         global select_queue, screen_state, selected_idx
-        if l_idx == 1 and opponent_mode != "2p":
+        if l_idx == 1 and opponent_mode != "2p" and not online_mode_active:
             selected_idx[1] = cpu_choose_item()
             launch_round()
             return
@@ -5089,6 +5192,8 @@ def start_new_match():
 
 def begin_match():
     OBSTACLES.clear()
+    global online_pending_picks
+    online_pending_picks = {}
     global alive_pens, selected_idx, select_queue, open_box_player, koth_holder
     global series_wins, round_banner, match_winner, match_recorded, match_score_line, class_monitor_note
     global pens, chalk_pieces, chalk_pieces_p2, active_flick_pen, chalk_trails, comic_bubbles
@@ -5101,6 +5206,7 @@ def begin_match():
     select_queue = [0, 1]
     open_box_player = None
     koth_holder = None
+    collected_pens_by_player = {0: [], 1: []}
     collected_pens = []
     collected_tray_open = False
     series_wins = [0, 0]
@@ -5189,7 +5295,7 @@ def handle_pen_pick(item_idx):
     if not select_queue:
         return
     picker = select_queue[0]
-    is_fp = current_mode.uses_special_items()
+    is_fp = current_mode.uses_special_items() and not online_mode_active
     max_items = len(ALL_ITEMS) if is_fp else len(CORE_PENS)
     if item_idx < 0 or item_idx >= max_items:
         return
@@ -5225,6 +5331,8 @@ def resolve_round_outcome():
     if p1_out:
         term_stats[0]["self_ring_outs"] += 1
         term_stats[1]["ring_outs_forced"] += 1
+        if p1_pid:
+            collected_pens_by_player[1].append(p1_pid)
         if p2_pid and opponent_mode != "2p":
             pen_loss_session[p2_pid] = pen_loss_session.get(p2_pid, 0) + 1
     if p2_out:
@@ -5232,9 +5340,11 @@ def resolve_round_outcome():
         term_stats[0]["ring_outs_forced"] += 1
         pen_ko_session[p1_pid] = pen_ko_session.get(p1_pid, 0) + 1
         if p2_pid:
-            collected_pens.append(p2_pid)
+            collected_pens_by_player[0].append(p2_pid)
         if p2_pid and opponent_mode != "2p":
             rival_ko_session[p2_pid] = rival_ko_session.get(p2_pid, 0) + 1
+    view_slot = online_local_slot if online_mode_active else 0
+    collected_pens[:] = list(collected_pens_by_player.get(view_slot, []))
 
     current_mode.resolve_outcome(p1_out, p2_out, p1_pid)
 
@@ -5242,6 +5352,9 @@ def resolve_round_outcome():
 MODE_W, MODE_H = 370, 290
 MODE_GAP = 24
 MODE_START_X = (WIDTH - (MODE_W * 3 + MODE_GAP * 2)) // 2
+_BANNER_FULL_W = MODE_W * 3 + MODE_GAP * 2
+_BANNER_GAP = 16
+_BANNER_HALF_W = (_BANNER_FULL_W - _BANNER_GAP) // 2
 MODE_RECTS = [pygame.Rect(MODE_START_X + i * (MODE_W + MODE_GAP), 152, MODE_W, MODE_H) for i in range(3)]
 
 OPP_W, OPP_H = 220, 62
@@ -5249,7 +5362,8 @@ OPP_GAP = 16
 OPP_START_X = (WIDTH - (OPP_W * 4 + OPP_GAP * 3)) // 2 + 52
 OPP_RECTS = [pygame.Rect(OPP_START_X + i * (OPP_W + OPP_GAP), 516, OPP_W, OPP_H) for i in range(4)]
 
-SURVIVAL_RECT = pygame.Rect(MODE_START_X, 450, MODE_W * 3 + MODE_GAP * 2, 56)
+SURVIVAL_RECT = pygame.Rect(MODE_START_X, 450, _BANNER_HALF_W, 56)
+ONLINE_MENU_BTN_RECT = pygame.Rect(MODE_START_X + _BANNER_HALF_W + _BANNER_GAP, 450, _BANNER_HALF_W, 56)
 SURV_BOX_RECTS = [pygame.Rect(WIDTH // 2 - 262, 425, 250, 56), pygame.Rect(WIDTH // 2 + 12, 425, 250, 56)]
 SURV_SKIP_RECT = pygame.Rect(WIDTH // 2 - 262, 488, 524, 32)
 SURV_RESUME_RECT = pygame.Rect(SURVIVAL_RECT.right - 258, SURVIVAL_RECT.y + 10, 140, 36)
@@ -5294,7 +5408,7 @@ def run_game():
     global open_box_player, dragging, grab_local, active_flick_pen, falling_timer, collected_tray_open
     global chalk_pieces, chalk_pieces_p2, active_boost_player, boost_notice
     global cpu_think_timer, cpu_planned_shot, pen_touched_this_shot, reset_confirm_armed, rules_selected_item, report_page
-    global DESK_RECT, sudden_death_stage
+    global DESK_RECT, sudden_death_stage, game_mode, current_mode, online_mode_active, online_net, online_room_input, online_status_msg, online_peer_ready, online_local_slot, online_pending_picks
 
     saw_finger_event = False
     mouse_pos = (WIDTH // 2, HEIGHT // 2)
@@ -5305,7 +5419,62 @@ def run_game():
         if not saw_finger_event:
             mouse_pos = to_virtual_pos(pygame.mouse.get_pos())
 
+        if online_net is not None:
+            for nmsg in online_net.poll():
+                ntype = nmsg.get("type")
+                if ntype == "connected":
+                    online_status_msg = "Connected. Create or join a 4-digit room."
+                elif ntype == "created":
+                    online_room_input = str(nmsg.get("room", ""))
+                    online_local_slot = 0
+                    online_peer_ready = False
+                    online_status_msg = f"Room {online_room_input} created. Share code with Player 2."
+                elif ntype == "ready":
+                    online_room_input = str(nmsg.get("room", online_room_input))
+                    online_local_slot = int(nmsg.get("player", 1))
+                    collected_pens[:] = list(collected_pens_by_player.get(online_local_slot, []))
+                    online_peer_ready = True
+                    online_status_msg = f"Both players in room {online_room_input}! Host can start."
+                elif ntype == "round_start":
+                    opponent_mode = "2p"
+                    current_mode = make_mode("knockout")
+                    game_mode = current_mode.id
+                    selected_surface_idx = 0
+                    begin_match()
+                elif ntype == "error":
+                    online_status_msg = f"Relay error: {nmsg.get('message', 'unknown')}"
+                elif ntype == "peer_left":
+                    online_peer_ready = False
+                    online_status_msg = "Opponent left the room."
+                elif ntype == "pick":
+                    p_slot = int(nmsg.get("player", 1))
+                    pid_val = nmsg.get("pen_id")
+                    pick_pool = CORE_PENS if online_mode_active else ALL_ITEMS
+                    p_idx = next((i for i, sp in enumerate(pick_pool) if sp["id"] == pid_val), 0)
+                    if screen_state == "SELECT" and select_queue and select_queue[0] == p_slot:
+                        handle_pen_pick(p_idx)
+                    else:
+                        online_pending_picks[p_slot] = p_idx
+                elif ntype == "cap_toggle":
+                    p_slot = int(nmsg.get("player", 1))
+                    turn_pieces = get_player_active_pens(p_slot)
+                    if turn_pieces and toggle_pen_cap(turn_pieces[0]):
+                        term_stats[p_slot]["cap_toggles"] += 1
+                elif ntype == "shot":
+                    p_slot = int(nmsg.get("player", 1))
+                    grab_xy = nmsg.get("grab", [0.0, 0.0])
+                    pull_xy = nmsg.get("pull", [0.0, 0.0])
+                    turn_pieces = get_player_active_pens(p_slot)
+                    t_pen = turn_pieces[0] if turn_pieces else None
+                    if screen_state == "PLAY" and t_pen is not None:
+                        active_flick_pen = t_pen
+                        execute_flick_on_pen(t_pen, p_slot, Vec2(grab_xy[0], grab_xy[1]), (pull_xy[0], pull_xy[1]))
         update_duster_wipe(dt_frame)
+        if online_mode_active and screen_state == "SELECT" and select_queue:
+            cur_picker = select_queue[0]
+            if cur_picker in online_pending_picks:
+                buffered_idx = online_pending_picks.pop(cur_picker)
+                handle_pen_pick(buffered_idx)
         if screen_state != "PLAY":
             collected_tray_open = False
         update_wave_stamp(dt_frame)
@@ -5347,6 +5516,7 @@ def run_game():
                     reset_confirm_armed = False
                     rules_selected_item = None
                     sudden_death_stage = 0
+                    online_mode_active = False
                     screen_state = "MENU"
                     dragging = False
 
@@ -5358,12 +5528,58 @@ def run_game():
                     close_survival_notes()
                 continue
 
+            elif screen_state == "ONLINE_LOBBY":
+                if is_press:
+                    if ONLINE_LOBBY_BACK_RECT.collidepoint(ev_pos):
+                        online_mode_active = False
+                        screen_state = "MENU"
+                    elif ONLINE_CREATE_RECT.collidepoint(ev_pos) and online_net:
+                        online_net.create_room()
+                        online_status_msg = "Creating room..."
+                    elif ONLINE_JOIN_RECT.collidepoint(ev_pos):
+                        if online_net and len(online_room_input) == 4:
+                            online_net.join_room(online_room_input)
+                            online_status_msg = f"Joining room {online_room_input}..."
+                        else:
+                            online_status_msg = "Enter a 4-digit room code first."
+                    elif ONLINE_CLR_RECT.collidepoint(ev_pos):
+                        online_room_input = ""
+                    elif ONLINE_BKSP_RECT.collidepoint(ev_pos):
+                        online_room_input = online_room_input[:-1]
+                    elif online_peer_ready and online_net and online_net.player_idx == 0 and ONLINE_START_RECT.collidepoint(ev_pos):
+                        opponent_mode = "2p"
+                        current_mode = make_mode("knockout")
+                        game_mode = current_mode.id
+                        selected_surface_idx = 0
+                        online_pending_picks = {}
+                        begin_match()
+                        online_net.send({"type": "round_start", "round": 1, "first_turn": 0})
+                    else:
+                        for i, kr in enumerate(ONLINE_KEY_RECTS):
+                            if kr.collidepoint(ev_pos) and len(online_room_input) < 4:
+                                online_room_input += ONLINE_KEYPAD_CHARS[i]
+                                break
+
             elif screen_state == "MENU":
                 if is_press:
                     if REPORT_SLIP_RECT.collidepoint(ev_pos):
                         reset_confirm_armed = False
                         report_page = 0
                         screen_state = "STUDENT_REPORT"
+                    elif ONLINE_MENU_BTN_RECT.collidepoint(ev_pos):
+                        online_mode_active = True
+                        selected_surface_idx = 0
+                        online_peer_ready = False
+                        online_pending_picks = {}
+                        if online_net is None:
+                            online_net = _create_online_client(ONLINE_DEFAULT_URL)
+                        if online_net is not None:
+                            online_net.start()
+                            online_status_msg = "Connecting to relay..."
+                            screen_state = "ONLINE_LOBBY"
+                        else:
+                            online_mode_active = False
+                            online_status_msg = "net.py / websockets not found."
                     elif RULES_BTN_RECT.collidepoint(ev_pos):
                         rules_active_tab = 0
                         rules_selected_item = None
@@ -5444,10 +5660,15 @@ def run_game():
                         start_new_match()
 
             elif screen_state == "SELECT":
+                if not select_queue:
+                    launch_round()
+                    continue
                 picker = select_queue[0]
+                if online_mode_active and picker != online_local_slot:
+                    continue
                 if picker == 1 and opponent_mode != "2p":
                     continue
-                is_fp = (game_mode == "freeplay")
+                is_fp = (game_mode == "freeplay") and not online_mode_active
                 max_items = len(ALL_ITEMS) if is_fp else len(CORE_PENS)
                 if is_press:
                     if MENU_BTN_RECT.collidepoint(ev_pos):
@@ -5457,7 +5678,11 @@ def run_game():
                         for item_i in range(max_items):
                             if get_dropdown_slot_rect(picker, item_i, is_fp).collidepoint(ev_pos):
                                 picked_slot = True
+                                _pick_pool = ALL_ITEMS if is_fp else CORE_PENS
+                                _picked_spec = _pick_pool[item_i] if item_i < len(_pick_pool) else CORE_PENS[0]
                                 handle_pen_pick(item_i)
+                                if online_mode_active and online_net:
+                                    online_net.send_pick(_picked_spec["id"])
                                 break
                         if not picked_slot and get_box_rect(picker).collidepoint(ev_pos):
                             open_box_player = None
@@ -5466,8 +5691,10 @@ def run_game():
 
             elif screen_state == "PLAY":
                 all_active = get_all_active_pens()
+                online_my_turn = (not online_mode_active) or (turn == online_local_slot)
                 can_human_act = (
                     not is_cpu_turn()
+                    and online_my_turn
                     and falling_timer == 0
                     and match_winner is None
                     and pens_stopped(all_active)
@@ -5508,6 +5735,8 @@ def run_game():
                         ):
                             if toggle_pen_cap(cur_pen):
                                 term_stats[turn]["cap_toggles"] += 1
+                                if online_mode_active and online_net:
+                                    online_net.send_cap_toggle()
                         elif (
                             cur_pen is not None
                             and game_mode == "tactical"
@@ -5556,9 +5785,14 @@ def run_game():
                         anchor_world = body.local_to_world(grab_local)
                         dx = anchor_world.x - ev_pos[0]
                         dy = anchor_world.y - ev_pos[1]
-                        execute_flick_on_pen(target_pen, mover_idx, grab_local, (dx, dy))
+                        if execute_flick_on_pen(target_pen, mover_idx, grab_local, (dx, dy)):
+                            if online_mode_active and online_net:
+                                online_net.send_shot((grab_local.x, grab_local.y), (dx, dy))
 
-        if screen_state == "MENU":
+        if screen_state == "ONLINE_LOBBY":
+            draw_online_lobby(screen, mouse_pos)
+
+        elif screen_state == "MENU":
             draw_blackboard_menu(screen, mouse_pos, MODE_RECTS, OPP_RECTS, RULES_BTN_RECT, REPORT_SLIP_RECT)
 
         elif screen_state == "STUDENT_REPORT":
@@ -5664,6 +5898,9 @@ def run_game():
             draw_desk(screen, surf_spec, trails=[])
             draw_touch_button(screen, MENU_BTN_RECT, "MENU", CARD_BG, (95, 105, 125))
 
+            if not select_queue:
+                launch_round()
+                continue
             picker = select_queue[0]
             active_theme = P1_THEME if picker == 0 else P2_THEME
             p_label = "Player 1" if picker == 0 else get_p2_name()
