@@ -40,9 +40,28 @@ def default_student_stats():
         "chalk_splits": 0,
         "best_flick_chalks": 0.0,
         "total_dist_chalks": 0.0,
+        "survival_runs": 0,
+        "survival_waves_total": 0,
+        "longest_streak": 0,
+        "longest_pen_streak": 0,
+        "win_streak": 0,
+        "best_win_streak": 0,
+        "unbeaten_streak": 0,
+        "best_unbeaten_streak": 0,
+        "surv_runs": 0,
+        "surv_waves": 0,
+        "surv_best_clean": 0,
+        "surv_best_ko": 0,
+        "surv_bosses": 0,
+        "surv_respawns": 0,
+        "surv_boosters_earned": 0,
+        "surv_boosters_used": 0,
+        "surv_pens_lost": 0,
         "pen_rounds": {},
         "pen_flicks": {},
         "pen_kos": {},
+        "rival_pen_kos": {},
+        "pen_losses": {},
         "pen_wins": {},
     }
 
@@ -60,7 +79,12 @@ def load_student_stats():
                     for k in (
                         "matches_played", "matches_won", "rounds_played", "rounds_won",
                         "flicks", "contacts", "ring_outs_forced", "self_ring_outs",
-                        "cap_toggles", "compass_toggles", "chalk_splits"
+                        "cap_toggles", "compass_toggles", "chalk_splits",
+                        "survival_runs", "survival_waves_total",
+                        "longest_streak", "longest_pen_streak",
+                        "win_streak", "best_win_streak", "unbeaten_streak", "best_unbeaten_streak",
+                        "surv_runs", "surv_waves", "surv_best_clean", "surv_best_ko", "surv_bosses",
+                        "surv_respawns", "surv_boosters_earned", "surv_boosters_used", "surv_pens_lost",
                     ):
                         if k in loaded and isinstance(loaded[k], (int, float)):
                             data[k] = int(loaded[k])
@@ -69,7 +93,7 @@ def load_student_stats():
                     for k in ("best_flick_chalks", "total_dist_chalks"):
                         if k in loaded and isinstance(loaded[k], (int, float)):
                             data[k] = float(loaded[k])
-                    for d_key in ("pen_rounds", "pen_flicks", "pen_kos", "pen_wins"):
+                    for d_key in ("pen_rounds", "pen_flicks", "pen_kos", "rival_pen_kos", "pen_losses", "pen_wins"):
                         if isinstance(loaded.get(d_key), dict):
                             cleaned = {}
                             for pid, val in loaded[d_key].items():
@@ -93,8 +117,10 @@ def save_student_stats(stats):
 
 
 def reset_student_stats_irreversibly():
-    global student_stats, reset_confirm_armed
+    global student_stats, reset_confirm_armed, SURV_BEST
     student_stats = default_student_stats()
+    SURV_BEST = {"2": 0, "4": 0}
+    _save_survival_best(SURV_BEST)
     reset_confirm_armed = False
     save_student_stats(student_stats)
 
@@ -159,18 +185,54 @@ def get_best_performer_summary(stats):
     return f"{get_item_name_by_id(best_id)} ({kos} KO{'s' if kos != 1 else ''})"
 
 
+def get_matchup_scouting(stats):
+    """In-theme summary of rival pens easily benched vs. pens that give trouble."""
+    rival_kos = stats.get("rival_pen_kos", {})
+    pen_losses = stats.get("pen_losses", {})
+    all_pids = set(rival_kos.keys()) | set(pen_losses.keys())
+
+    easy_str = "—"
+    ko_ids = [pid for pid, k in rival_kos.items() if k > 0]
+    if ko_ids:
+        best_easy = max(ko_ids, key=lambda pid: (rival_kos.get(pid, 0), -pen_losses.get(pid, 0)))
+        k_cnt = rival_kos.get(best_easy, 0)
+        l_cnt = pen_losses.get(best_easy, 0)
+        easy_str = f"{get_item_name_by_id(best_easy)} ({k_cnt} KO{'' if l_cnt == 0 else f' / {l_cnt}L'})"
+
+    struggle_str = "—"
+    tough_ids = [pid for pid in all_pids if pen_losses.get(pid, 0) > 0]
+    if tough_ids:
+        worst_tough = max(
+            tough_ids,
+            key=lambda pid: (pen_losses.get(pid, 0) - rival_kos.get(pid, 0) * 0.5, pen_losses.get(pid, 0)),
+        )
+        t_losses = pen_losses.get(worst_tough, 0)
+        t_kos = rival_kos.get(worst_tough, 0)
+        struggle_str = f"{get_item_name_by_id(worst_tough)} ({t_losses}L / {t_kos} KO)"
+
+    return easy_str, struggle_str
+
+
+def get_best_survival_wave():
+    return max(int(SURV_BEST.get("2", 0)), int(SURV_BEST.get("4", 0)))
+
+
 def get_student_rank(stats):
     mp = stats.get("matches_played", 0)
     mw = stats.get("matches_won", 0)
     kos = stats.get("ring_outs_forced", 0)
-    score = mw * 20 + kos * 5 + mp * 4
-    if mp == 0:
+    s_runs = stats.get("survival_runs", 0)
+    best_w = get_best_survival_wave()
+    best_st = stats.get("longest_streak", 0)
+    best_pen_st = stats.get("longest_pen_streak", 0)
+    score = mw * 20 + kos * 5 + mp * 4 + best_w * 6 + s_runs * 3 + best_st * 4 + best_pen_st * 6
+    if mp == 0 and s_runs == 0 and best_w == 0:
         return "New Transfer"
-    if score >= 140:
+    if score >= 140 or best_w >= 25 or best_pen_st >= 12:
         return "Bench Legend"
-    if score >= 80:
+    if score >= 80 or best_w >= 12 or best_pen_st >= 6:
         return "Desk Captain"
-    if score >= 35:
+    if score >= 35 or best_w >= 5:
         return "Regular Flicker"
     return "Backbencher"
 
@@ -178,29 +240,33 @@ def get_student_rank(stats):
 def get_monitor_assessment(stats):
     mp = stats.get("matches_played", 0)
     mw = stats.get("matches_won", 0)
+    s_runs = stats.get("survival_runs", 0)
+    best_w = get_best_survival_wave()
+    best_st = stats.get("longest_streak", 0)
+    best_pen_st = stats.get("longest_pen_streak", 0)
     flicks = stats.get("flicks", 0)
     contacts = stats.get("contacts", 0)
     self_kos = stats.get("self_ring_outs", 0)
     caps = stats.get("cap_toggles", 0) + stats.get("compass_toggles", 0)
 
-    if mp == 0:
+    if mp == 0 and s_runs == 0 and best_w == 0:
         return (
             "Fresh Record",
             (110, 68, 36),
             "Record is clean—step up to the desk and make your mark.",
         )
 
-    win_rate = mw / float(mp)
+    win_rate = (mw / float(mp)) if mp > 0 else 0.0
     acc_rate = (contacts / float(flicks)) if flicks > 0 else 0.0
     chaos = caps + self_kos * 2
 
-    if win_rate >= 0.75 and mp >= 3:
+    if best_w >= 20 or best_pen_st >= 10 or (win_rate >= 0.75 and mp >= 3):
         return (
             "Overachiever Alert",
             (170, 42, 36),
             "Takes recreational pen fighting far too seriously.",
         )
-    if acc_rate >= 0.65 and flicks >= 6:
+    if best_st >= 6 or best_pen_st >= 5 or (acc_rate >= 0.65 and flicks >= 6):
         return (
             "Natural Talent",
             (32, 96, 62),
@@ -212,7 +278,7 @@ def get_monitor_assessment(stats):
             (92, 48, 128),
             "Other students have requested a seating change.",
         )
-    if caps >= 3 or win_rate < 0.45:
+    if caps >= 3 or (mp > 0 and win_rate < 0.45):
         return (
             "Backbencher Behaviour",
             (158, 86, 22),
@@ -228,6 +294,9 @@ def get_monitor_assessment(stats):
 def get_earned_titles(stats):
     mp = stats.get("matches_played", 0)
     mw = stats.get("matches_won", 0)
+    best_w = get_best_survival_wave()
+    best_st = stats.get("longest_streak", 0)
+    best_pen_st = stats.get("longest_pen_streak", 0)
     flicks = stats.get("flicks", 0)
     contacts = stats.get("contacts", 0)
     kos = stats.get("ring_outs_forced", 0)
@@ -236,6 +305,14 @@ def get_earned_titles(stats):
     best_c = stats.get("best_flick_chalks", 0.0)
 
     earned = []
+    if best_pen_st >= 8:
+        earned.append("Iron Pen")
+    if best_st >= 8:
+        earned.append("Streak Machine")
+    if best_w >= 20:
+        earned.append("Night Class Survivor")
+    elif best_w >= 10:
+        earned.append("Last Pen Standing")
     if flicks >= 6 and (contacts / float(flicks)) >= 0.65:
         earned.append("Sharpshooter")
     if (caps + self_kos * 2) >= 6:
@@ -302,9 +379,9 @@ PHYSICS_SUBSTEPS = 5
 FALL_ANIM_FRAMES = 48
 
 # --- Physics & Sudden Death Tuning Knobs ---
-FLICK_POWER_SCALE = 0.52     # Lower = shorter, more controlled shots on the desk
-SPIN_TORQUE_SCALE = 0.42     # Lower = prevents wild tip-flick spinouts off the edge
-DESK_GRIP_EXTRA = 0.018      # Higher = pens slow down faster instead of gliding endlessly
+FLICK_POWER_SCALE = 0.80
+SPIN_TORQUE_SCALE = 0.42
+DESK_GRIP_EXTRA = 0.010
 SUDDEN_DEATH_START_SHOTS = 18
 SUDDEN_DEATH_STEP_X = 34
 SUDDEN_DEATH_STEP_Y = 18
@@ -312,13 +389,13 @@ SUDDEN_DEATH_MIN_W = 320
 SUDDEN_DEATH_MIN_H = 170
 
 # --- Haptic Sensitivity & Per-Event Knobs (Android) ---
-HAPTIC_SENSITIVITY = 1.0      # 0.0 = off, 1.0 = normal, >1.0 = stronger/longer pulse
-HAPTIC_FLICK_MS = 35          # Flick release tap
-HAPTIC_HIT_BASE_MS = 30       # Base duration for solid pen-to-pen collisions
-HAPTIC_HIT_MAX_MS = 70        # Cap for hardest collisions
-HAPTIC_CHALK_SPLIT_MS = 70    # Chalk snapping into two pieces
-HAPTIC_SUDDEN_DEATH_MS = 60   # Desk edge breaking in Sudden Death
-HAPTIC_RING_OUT_MS = 90       # Pen knocked off the desk
+HAPTIC_SENSITIVITY = 1.0
+HAPTIC_FLICK_MS = 35
+HAPTIC_HIT_BASE_MS = 30
+HAPTIC_HIT_MAX_MS = 70
+HAPTIC_CHALK_SPLIT_MS = 70
+HAPTIC_SUDDEN_DEATH_MS = 60
+HAPTIC_RING_OUT_MS = 90
 
 
 def _settings_filepath():
@@ -329,25 +406,63 @@ def _settings_filepath():
     return os.path.join(base_dir, "penfight_settings.json")
 
 
-def _load_haptics_setting():
+def _read_settings():
     try:
         p = _settings_filepath()
         if os.path.exists(p):
             with open(p, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if isinstance(data, dict) and isinstance(data.get("haptics_on"), bool):
-                return data["haptics_on"]
+            if isinstance(data, dict):
+                return data
     except Exception:
         pass
-    return True
+    return {}
+
+
+def _write_settings(data):
+    try:
+        with open(_settings_filepath(), "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except Exception:
+        pass
+
+
+def _load_haptics_setting():
+    v = _read_settings().get("haptics_on")
+    return v if isinstance(v, bool) else True
 
 
 def _save_haptics_setting(value):
-    try:
-        with open(_settings_filepath(), "w", encoding="utf-8") as f:
-            json.dump({"haptics_on": bool(value)}, f)
-    except Exception:
-        pass
+    data = _read_settings()
+    data["haptics_on"] = bool(value)
+    _write_settings(data)
+
+
+def _load_survival_notes_seen():
+    v = _read_settings().get("survival_notes_seen")
+    return bool(v) if isinstance(v, bool) else False
+
+
+def _save_survival_notes_seen(value=True):
+    data = _read_settings()
+    data["survival_notes_seen"] = bool(value)
+    _write_settings(data)
+
+
+def _load_survival_best():
+    best = {"2": 0, "4": 0}
+    raw = _read_settings().get("survival_best")
+    if isinstance(raw, dict):
+        for k in ("2", "4"):
+            if isinstance(raw.get(k), int) and raw[k] > 0:
+                best[k] = raw[k]
+    return best
+
+
+def _save_survival_best(best):
+    data = _read_settings()
+    data["survival_best"] = {"2": int(best.get("2", 0)), "4": int(best.get("4", 0))}
+    _write_settings(data)
 
 
 HAPTICS_ENABLED = _load_haptics_setting()
@@ -358,7 +473,7 @@ def toggle_haptics():
     HAPTICS_ENABLED = not HAPTICS_ENABLED
     _save_haptics_setting(HAPTICS_ENABLED)
     if HAPTICS_ENABLED:
-        trigger_haptic(45, 1.0)   # confirmation click when switching back on
+        trigger_haptic(45, 1.0)
 
 
 _haptic = {"ready": False, "failed": False, "vibrator": None, "E": None, "attrs": None,
@@ -366,14 +481,13 @@ _haptic = {"ready": False, "failed": False, "vibrator": None, "E": None, "attrs"
 
 
 def _init_haptic():
-    """Returns True when init is finished (success or permanent failure)."""
     try:
         from jnius import autoclass
         PythonActivity = autoclass("org.kivy.android.PythonActivity")
         Context = autoclass("android.content.Context")
         activity = PythonActivity.mActivity
         if activity is None:
-            return False  # activity not ready yet, retry on next call
+            return False
         vib = activity.getSystemService(Context.VIBRATOR_SERVICE)
         if vib is None or not vib.hasVibrator():
             _haptic["failed"] = True
@@ -387,12 +501,9 @@ def _init_haptic():
         try:
             AA = autoclass("android.media.AudioAttributes")
             AAB = autoclass("android.media.AudioAttributes$Builder")
-            # USAGE_MEDIA: follows the "media vibration" setting, not "touch feedback"
             _haptic["attrs"] = AAB().setUsage(AA.USAGE_MEDIA).build()
         except Exception:
             print("HAPTIC attrs failed:\n" + traceback.format_exc())
-        # Crisp "haptic engine" primitives (Android 11+). Check each one separately:
-        # a phone can support click/tick but not thud, and an all-or-nothing check hides that.
         if sdk >= 30:
             try:
                 P = autoclass("android.os.VibrationEffect$Composition")
@@ -416,10 +527,8 @@ def _init_haptic():
                             print("HAPTIC arePrimitivesSupported error:\n" + traceback.format_exc())
                     if supported:
                         ok[name] = const
-                    print("HAPTIC primitive %s supported=%s" % (name, supported))
                 _haptic["P"] = ok
                 _haptic["prims"] = "click" in ok
-                print("HAPTIC primitives supported: %s" % sorted(ok.keys()))
             except Exception:
                 print("HAPTIC primitives check failed:\n" + traceback.format_exc())
         E = _haptic["E"]
@@ -434,45 +543,39 @@ def _init_haptic():
                     fx["tick"] = E.createOneShot(10, 255)
                     fx["click"] = E.createOneShot(20, 255)
                     fx["heavy"] = E.createOneShot(35, 255)
-                fx["soft"] = E.createOneShot(22, 90)                                   # dull, padded tap
-                fx["rumble"] = E.createWaveform([0, 45, 25, 40], [0, 210, 0, 110], -1)  # low boom tail
-                fx["boom"] = E.createWaveform([0, 70, 30, 60, 30, 45], [0, 235, 0, 175, 0, 110], -1)  # longer, heavier boom
+                fx["soft"] = E.createOneShot(22, 90)
+                fx["rumble"] = E.createWaveform([0, 45, 25, 40], [0, 210, 0, 110], -1)
+                fx["boom"] = E.createWaveform([0, 70, 30, 60, 30, 45], [0, 235, 0, 175, 0, 110], -1)
                 _haptic["fx"] = fx
             except Exception:
                 print("HAPTIC effect build failed:\n" + traceback.format_exc())
         _haptic["ready"] = True
-        print("HAPTIC READY sdk=%s primitives=%s" % (sdk, _haptic["prims"]))
         return True
     except Exception:
-        # Not on Android (e.g. Windows) or jnius missing: disable quietly, log once.
         print("HAPTIC INIT FAILED:\n" + traceback.format_exc())
         _haptic["failed"] = True
         return True
 
 
-# Per-pen "feel". Each entry is a list of (start_offset_ms, effect) steps for
-# light / medium / hard hits. Effects: tick (sharp, tiny), click, heavy (big click),
-# soft (dull padded tap), rumble (low boom tail).
 HAPTIC_PEN_FEEL = {
     "045_fine":    {"light": [(0, "tick")], "mid": [(0, "tick")], "hard": [(0, "click")]},
     "perm_marker": {"light": [(0, "click")], "mid": [(0, "click")], "hard": [(0, "heavy")]},
     "rubber_grip": {"light": [(0, "soft")], "mid": [(0, "click"), (70, "tick")],
-                    "hard": [(0, "heavy"), (75, "click"), (150, "tick")]},     # bouncy echoes
+                    "hard": [(0, "heavy"), (75, "click"), (150, "tick")]},
     "highlighter": {"light": [(0, "soft")], "mid": [(0, "tick")], "hard": [(0, "click")]},
     "compass":     {"light": [(0, "tick")], "mid": [(0, "tick"), (45, "tick")],
-                    "hard": [(0, "click"), (50, "tick")]},                      # metallic ting-ting
+                    "hard": [(0, "click"), (50, "tick")]},
     "chalk":       {"light": [(0, "tick"), (40, "tick")],
                     "mid": [(0, "tick"), (35, "tick"), (70, "tick")],
-                    "hard": [(0, "click"), (40, "tick"), (75, "tick")]},        # crumbly
+                    "hard": [(0, "click"), (40, "tick"), (75, "tick")]},
     "eraser":      {"light": [(0, "soft")], "mid": [(0, "click")],
-                    "hard": [(0, "click"), (60, "soft")]},                      # dull thump
+                    "hard": [(0, "click"), (60, "soft")]},
 }
 
-# Special events (same for every pen)
 HAPTIC_EVENT_FEEL = {
-    "thud":  [(0, "heavy"), (45, "rumble")],        # pen knocked off the desk: big thud
-    "crack": [(0, "heavy"), (45, "tick")],          # chalk snapping
-    "desk":  [(0, "heavy"), (40, "boom")],          # sudden-death desk break: even bigger thud
+    "thud":  [(0, "heavy"), (45, "rumble")],
+    "crack": [(0, "heavy"), (45, "tick")],
+    "desk":  [(0, "heavy"), (40, "boom")],
 }
 
 
@@ -521,7 +624,7 @@ def trigger_haptic(duration_ms=25, event_scale=1.0, pen_id=None, kind=None):
             return
     import time
     now = time.monotonic()
-    if now - _haptic["last"] < 0.03 and kind is None:   # skip mushy overlaps (never skip big events)
+    if now - _haptic["last"] < 0.03 and kind is None:
         return
     _haptic["last"] = now
     try:
@@ -530,9 +633,6 @@ def trigger_haptic(duration_ms=25, event_scale=1.0, pen_id=None, kind=None):
         vib = _haptic["vibrator"]
         attrs = _haptic["attrs"]
         first = fx.get(steps[0][1])
-        _haptic["n"] = _haptic.get("n", 0) + 1
-        if _haptic["n"] <= 6:
-            print("HAPTIC fire #%d ms=%d pen=%s kind=%s steps=%s" % (_haptic["n"], ms, pen_id, kind, steps))
         if first is None:
             return
         if attrs is not None:
@@ -547,15 +647,12 @@ def trigger_haptic(duration_ms=25, event_scale=1.0, pen_id=None, kind=None):
         _haptic["failed"] = True
 
 
-HAPTIC_TEST = False  # plays a numbered set of sample vibrations at launch; set False once chosen
+HAPTIC_TEST = False
 
 
 def _haptic_run_test():
     import time
     try:
-        # NOTE: never call autoclass() for app classes here. This is a side thread, and Android
-        # threads started from Python cannot find app classes (ClassNotFoundException).
-        # Everything needed was resolved on the main thread in _init_haptic().
         waited = 0.0
         while not _haptic["ready"] and not _haptic["failed"] and waited < 20.0:
             time.sleep(0.2)
@@ -565,42 +662,20 @@ def _haptic_run_test():
         vib = _haptic["vibrator"]
         attrs = _haptic["attrs"]
         E = _haptic["E"]
-        activity = _haptic["activity"]
         time.sleep(2.0)
-        print("HAPTIC TEST start, amplitude control: %s" % vib.hasAmplitudeControl())
         tests = []
         if _haptic["sdk"] >= 29:
             tests.append(("1 system TICK", lambda: vib.vibrate(E.createPredefined(E.EFFECT_TICK), attrs)))
             tests.append(("2 system CLICK", lambda: vib.vibrate(E.createPredefined(E.EFFECT_CLICK), attrs)))
             tests.append(("3 system HEAVY_CLICK", lambda: vib.vibrate(E.createPredefined(E.EFFECT_HEAVY_CLICK), attrs)))
-        P = _haptic["P"] or {}
-        def _prim(name, scale):
-            def go():
-                vib.vibrate(E.startComposition().addPrimitive(P[name], scale).compose(), attrs)
-            return go
-        for i, (nm, sc) in enumerate([("click", 0.5), ("click", 1.0), ("tick", 0.8), ("thud", 1.0), ("low_tick", 1.0)]):
-            if nm in P:
-                tests.append(("P%d primitive %s %.1f" % (i + 1, nm.upper(), sc), _prim(nm, sc)))
-        tests.append(("4 short 12ms full", lambda: vib.vibrate(E.createOneShot(12, 255), attrs)))
-        tests.append(("5 short 25ms full", lambda: vib.vibrate(E.createOneShot(25, 255), attrs)))
-        tests.append(("6 double tap 12+12ms", lambda: vib.vibrate(E.createWaveform([0, 12, 30, 12], [0, 255, 0, 255], -1), attrs)))
-        tests.append(("7 old buzz 40ms", lambda: vib.vibrate(E.createOneShot(40, 255), attrs)))
-        def _view_haptic(const):
-            def go():
-                activity.getWindow().getDecorView().performHapticFeedback(const)
-            return go
-        tests.append(("8 view VIRTUAL_KEY", _view_haptic(1)))
-        tests.append(("9 view CONFIRM", _view_haptic(16)))
         for label, fn in tests:
             time.sleep(1.2)
-            print("HAPTIC TEST " + label)
             try:
                 fn()
             except Exception:
-                print("HAPTIC TEST FAILED " + label + "\n" + traceback.format_exc())
-        print("HAPTIC TEST done")
+                pass
     except Exception:
-        print("HAPTIC TEST error:\n" + traceback.format_exc())
+        pass
 
 
 def _shade_color(color, delta):
@@ -645,7 +720,6 @@ def _build_floor_gradient():
 FLOOR_BG_SURF = _build_floor_gradient()
 
 
-# --- Pure-Python 2D Rigid-Body Engine ---
 class Vec2:
     __slots__ = ("x", "y")
 
@@ -1087,6 +1161,19 @@ MODES = [
     }
 ]
 
+SURVIVAL_MODE_RULE_CARD = {
+    "id": "survival",
+    "title": "SURVIVAL: LAST MAN STANDING",
+    "tag": "2 or 4 Pens • Endless Waves • School Tiers & Boosters",
+    "desc": [
+        "• Pick 2 pens (Hardcore) or 4 pens (Standard); desk surface & embedded WAVE stamp update each wave",
+        "• Clear waves for streak boosters (Power Rush, Wet Desk, Protractor); 8-wave clean streak grants Instant Respawn",
+        "• Fallen pens revive every 5 waves; optional Skip Ahead trades pens in a single pick to jump waves",
+        "• School Periods (Class Time → Summer Camp) add hazards, obstacles, night lighting, CPU-first turns & Eraser bosses"
+    ],
+    "chalk_accent": (255, 225, 110)
+}
+
 OPPONENT_OPTIONS = [
     {"id": "2p", "label": "2 Players", "sub": "Pass & Play", "color": (145, 210, 255)},
     {"id": "topper", "label": "vs Topper", "sub": "Easy CPU", "color": (155, 240, 185)},
@@ -1107,6 +1194,7 @@ P1_SPAWN = (DESK_BASE_RECT.x + 170, DESK_BASE_RECT.centery)
 P2_SPAWN = (DESK_BASE_RECT.right - 170, DESK_BASE_RECT.centery)
 
 MENU_BTN_RECT = pygame.Rect(WIDTH // 2 - 58, HEIGHT - 46, 116, 40)
+COLLECTED_BTN_RECT = pygame.Rect(WIDTH - 216, HEIGHT - 46, 192, 40)
 CAP_BTN_RECT = pygame.Rect(WIDTH // 2 - 125, 62, 250, 42)
 PENCIL_BTN_RECT = pygame.Rect(WIDTH // 2 - 135, 62, 270, 42)
 ROT_LEFT_RECT = pygame.Rect(WIDTH // 2 - 255, 62, 118, 42)
@@ -1336,19 +1424,23 @@ def point_in_oriented_ellipse(pt, hazard):
     return (lx * lx) / (rx * rx) + (ly * ly) / (ry * ry) <= 1.0
 
 
-def generate_worn_hazards():
+def generate_worn_hazards(avoid_center=None):
     hazards = []
 
-    def far_from_spawns(px, py, clearance):
-        return (
-            math.hypot(px - P1_SPAWN[0], py - P1_SPAWN[1]) >= clearance
-            and math.hypot(px - P2_SPAWN[0], py - P2_SPAWN[1]) >= clearance
-        )
+    def clear_of_spawns_and_stamp(px, py, clearance):
+        if (
+            math.hypot(px - P1_SPAWN[0], py - P1_SPAWN[1]) < clearance
+            or math.hypot(px - P2_SPAWN[0], py - P2_SPAWN[1]) < clearance
+        ):
+            return False
+        if avoid_center is not None and math.hypot(px - avoid_center[0], py - avoid_center[1]) < 150:
+            return False
+        return True
 
     for _ in range(200):
         px = random.randint(DESK_BASE_RECT.left + 150, DESK_BASE_RECT.right - 150)
         py = random.randint(DESK_BASE_RECT.top + 95, DESK_BASE_RECT.bottom - 95)
-        if far_from_spawns(px, py, 140):
+        if clear_of_spawns_and_stamp(px, py, 140):
             hazards.append({
                 "kind": "deadzone",
                 "pos": (px, py),
@@ -1363,7 +1455,7 @@ def generate_worn_hazards():
         attempts += 1
         px = random.randint(DESK_BASE_RECT.left + 110, DESK_BASE_RECT.right - 110)
         py = random.randint(DESK_BASE_RECT.top + 75, DESK_BASE_RECT.bottom - 75)
-        if not far_from_spawns(px, py, 115):
+        if not clear_of_spawns_and_stamp(px, py, 115):
             continue
         if all(math.hypot(px - h["pos"][0], py - h["pos"][1]) >= 150 for h in hazards):
             hazards.append({
@@ -1379,7 +1471,7 @@ def generate_worn_hazards():
         attempts += 1
         px = random.randint(DESK_BASE_RECT.left + 100, DESK_BASE_RECT.right - 100)
         py = random.randint(DESK_BASE_RECT.top + 70, DESK_BASE_RECT.bottom - 70)
-        if not far_from_spawns(px, py, 105):
+        if not clear_of_spawns_and_stamp(px, py, 105):
             continue
         if all(math.hypot(px - h["pos"][0], py - h["pos"][1]) >= 140 for h in hazards):
             scale_roll = random.choice(["small", "medium", "large"])
@@ -1429,7 +1521,6 @@ def setup_koth_round(winner_idx, winner_pen_data, new_loser_spec):
     return [p1, p2]
 
 
-# --- Pre-baked 2.5D Shaded Pen & Desk Cache ---
 _PEN_BASE_CACHE = {}
 _DESK_BASE_CACHE = {}
 
@@ -1549,7 +1640,6 @@ def _build_hires_pen_surface(spec, primary_color, accent_color, cap_on=True, pen
             pygame.draw.polygon(surf, art["nib"], pts)
             pygame.draw.polygon(surf, stroke_col, pts, width=max(1, s))
 
-        # Team color ring near barrel back so P1/P2 identity is unmistakable
         ring_x = ox + 12 * s
         pygame.draw.rect(surf, primary_color, (ring_x, oy + th + s, 7 * s, max(2 * s, body_h - 2 * s)), border_radius=2 * s)
 
@@ -1595,7 +1685,6 @@ def _build_hires_pen_surface(spec, primary_color, accent_color, cap_on=True, pen
         pygame.draw.rect(surf, (185, 193, 203), (ox + 6 * s, oy + 3 * s, 4 * s, max(2 * s, t - 6 * s)))
         pygame.draw.rect(surf, (185, 193, 203), (ox + l - 10 * s, oy + 3 * s, 4 * s, max(2 * s, t - 6 * s)))
 
-    # Bake soft directional drop shadow (+5px Y) directly into the sprite surface
     shadow_mask = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
     alpha_mask = pygame.mask.from_surface(surf)
     shadow_img = alpha_mask.to_surface(setcolor=(0, 0, 0, 72), unsetcolor=(0, 0, 0, 0))
@@ -1805,7 +1894,164 @@ def get_all_active_pens():
     return all_p
 
 
+# ---------- survival tier effects: hazards everywhere, solid obstacles, night ----------
+SURVIVAL_TIER_HAZARDS = 12
+SURVIVAL_TIER_OBSTACLES = 20
+SURVIVAL_TIER_NIGHT = 25
+SURVIVAL_TIER_CPU_FIRST = 30
+OBSTACLES = []
+OBSTACLE_KINDS = {"eraser": (84, 36), "case": (124, 44), "book": (96, 62)}
+_NIGHT_CACHE = {}
+
+# Embedded desk wave stamp & blackboard duster transition state
+wave_stamp_state = {
+    "current_wave": 1,
+    "prev_wave": None,
+    "duster_active": False,
+    "duster_progress": 0.0,
+    "duster_speed": 1.45,
+    "duster_dust": [],
+}
+
+
+def _desk_duster_pos(t, desk_rect):
+    y = desk_rect.centery - 48.0 + t * 92.0
+    x = desk_rect.centerx + math.sin(t * math.pi * 2.5) * 145.0
+    angle = math.cos(t * math.pi * 2.5) * -14.0
+    return x, y, angle
+
+
+def trigger_desk_wave_change(new_wave):
+    prev = wave_stamp_state["current_wave"]
+    if new_wave != prev:
+        wave_stamp_state["prev_wave"] = prev
+        wave_stamp_state["current_wave"] = new_wave
+        wave_stamp_state["duster_active"] = True
+        wave_stamp_state["duster_progress"] = 0.0
+        wave_stamp_state["duster_dust"] = []
+
+
+def update_wave_stamp(dt):
+    if not wave_stamp_state["duster_active"]:
+        return
+    wave_stamp_state["duster_progress"] += wave_stamp_state["duster_speed"] * dt
+    t = min(1.0, wave_stamp_state["duster_progress"])
+    d_x, d_y, _ = _desk_duster_pos(t, DESK_BASE_RECT)
+    dust = wave_stamp_state["duster_dust"]
+    for _ in range(4):
+        dust.append([
+            d_x + random.uniform(-34, 34),
+            d_y + random.uniform(-10, 12),
+            random.uniform(-18, 18),
+            random.uniform(18, 52),
+            random.uniform(0.45, 0.85),
+            random.uniform(3.0, 6.5),
+        ])
+    for p in dust:
+        p[0] += p[2] * dt
+        p[1] += p[3] * dt
+        p[4] -= dt
+    wave_stamp_state["duster_dust"] = [p for p in dust if p[4] > 0]
+    if wave_stamp_state["duster_progress"] >= 1.0:
+        wave_stamp_state["duster_active"] = False
+        wave_stamp_state["duster_progress"] = 0.0
+        wave_stamp_state["duster_dust"] = []
+        wave_stamp_state["prev_wave"] = None
+
+
+def survival_effect_active(min_wave):
+    return game_mode == "survival" and surv["cleared"] + 1 >= min_wave
+
+
+def desk_hazards_active(surf_spec):
+    return surf_spec["id"] == "worn" or survival_effect_active(SURVIVAL_TIER_HAZARDS)
+
+
+def _build_obstacle_surface(kind, w, h):
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    if kind == "eraser":
+        pygame.draw.rect(surf, (238, 152, 174), (0, 0, w, h), border_radius=8)
+        pygame.draw.rect(surf, (58, 88, 168), (w // 3, 0, w // 3, h))
+        pygame.draw.rect(surf, (196, 108, 132), (0, 0, w, h), width=2, border_radius=8)
+    elif kind == "case":
+        pygame.draw.rect(surf, (62, 104, 168), (0, 0, w, h), border_radius=10)
+        pygame.draw.line(surf, (205, 218, 240), (12, h // 2), (w - 12, h // 2), 3)
+        pygame.draw.rect(surf, (235, 238, 245), (w - 26, h // 2 - 6, 12, 12), border_radius=3)
+        pygame.draw.rect(surf, (38, 70, 120), (0, 0, w, h), width=2, border_radius=10)
+    else:
+        pygame.draw.rect(surf, (176, 58, 58), (0, 0, w, h), border_radius=5)
+        pygame.draw.rect(surf, (120, 34, 34), (0, 0, 12, h), border_top_left_radius=5, border_bottom_left_radius=5)
+        pygame.draw.rect(surf, (242, 234, 212), (14, h - 9, w - 20, 5))
+        pygame.draw.rect(surf, (92, 24, 24), (0, 0, w, h), width=2, border_radius=5)
+    return surf
+
+
+def make_obstacle(kind, x, y, angle):
+    w, h = OBSTACLE_KINDS[kind]
+    body = RigidPenBody(1000.0, w, h, 0.7)
+    body.position = Vec2(x, y)
+    body.angle = angle
+    body.inv_mass = 0.0
+    body.inv_moment = 0.0
+    img = pygame.transform.rotate(_build_obstacle_surface(kind, w, h), -math.degrees(angle))
+    shadow = img.copy()
+    shadow.fill((0, 0, 0, 90), special_flags=pygame.BLEND_RGBA_MULT)
+    return {"pen": {"body": body}, "kind": kind, "img": img, "shadow": shadow}
+
+
+def generate_survival_obstacles(avoid_points, count):
+    OBSTACLES.clear()
+    desk = DESK_BASE_RECT
+    margin = 70
+    min_clear = 105
+    tries = 0
+    kinds = list(OBSTACLE_KINDS.keys())
+    stamp_center = (desk.centerx, desk.centery - 6)
+    avoid = list(avoid_points) if avoid_points else []
+
+    def _blocked(x, y):
+        if abs(x - stamp_center[0]) < 140 and abs(y - stamp_center[1]) < 58:
+            return True
+        if any(math.hypot(x - ax, y - ay) < min_clear for ax, ay in avoid):
+            return True
+        if any(math.hypot(x - o["pen"]["body"].position.x, y - o["pen"]["body"].position.y) < min_clear for o in OBSTACLES):
+            return True
+        return False
+
+    while len(OBSTACLES) < count and tries < 800:
+        tries += 1
+        x = random.uniform(desk.left + margin, desk.right - margin)
+        y = random.uniform(desk.top + margin, desk.bottom - margin)
+        if _blocked(x, y):
+            continue
+        OBSTACLES.append(make_obstacle(random.choice(kinds), x, y, random.uniform(0.0, math.pi)))
+
+    # Fallback anchors if random placement could not fit enough objects
+    if len(OBSTACLES) < count:
+        anchors = [
+            (desk.centerx - 180, desk.centery + 70),
+            (desk.centerx + 180, desk.centery - 70),
+            (desk.centerx, desk.centery + 100),
+            (desk.centerx - 220, desk.centery - 40),
+            (desk.centerx + 220, desk.centery + 40),
+        ]
+        for ax, ay in anchors:
+            if len(OBSTACLES) >= count:
+                break
+            if _blocked(ax, ay):
+                continue
+            OBSTACLES.append(make_obstacle(random.choice(kinds), ax, ay, random.uniform(-0.4, 0.4)))
+
+
+def active_obstacles():
+    if not OBSTACLES:
+        return []
+    rect = get_active_desk_rect()
+    return [o for o in OBSTACLES if rect.collidepoint(o["pen"]["body"].position.x, o["pen"]["body"].position.y)]
+
+
 def step_desk_physics(sim_pens, surf_spec, dt, substeps=PHYSICS_SUBSTEPS):
+    hz_scale = dt * 60.0 * substeps
     for p in sim_pens:
         body = p["body"]
         spec = p["spec"]
@@ -1813,34 +2059,42 @@ def step_desk_physics(sim_pens, surf_spec, dt, substeps=PHYSICS_SUBSTEPS):
         speed = body.velocity.length
 
         stop_thresh = 30.0 if is_rubber_grip else 22.0
-        if surf_spec["slope_pull"] > 0 and speed > stop_thresh:
-            slope_factor = 0.58 if is_rubber_grip else 1.0
-            broadside = 0.72 + 0.35 * abs(math.cos(body.angle))
-            body.velocity.y += (surf_spec["slope_pull"] * slope_factor * broadside) * dt
-            body.velocity.x += (body.angular_velocity * body.velocity.y * 0.015) * dt
+        slope_start_speed = 42.0
+        if surf_spec["slope_pull"] > 0 and speed > slope_start_speed:
+            active_desk = get_active_desk_rect()
+            dist_to_bottom = active_desk.bottom - body.position.y
+            if dist_to_bottom > 28.0:
+                speed_fade = min(1.0, (speed - slope_start_speed) / 95.0)
+                edge_fade = min(1.0, max(0.0, (dist_to_bottom - 28.0) / 70.0))
+                slope_factor = 0.55 if is_rubber_grip else 0.85
+                broadside = 0.72 + 0.35 * abs(math.cos(body.angle))
+                body.velocity.y += (surf_spec["slope_pull"] * slope_factor * broadside * speed_fade * edge_fade) * dt
+                body.velocity.x += (body.angular_velocity * body.velocity.y * 0.015) * dt
 
         _, _, _, _, _, native_drag, _ = get_effective_specs(
             spec, p["cap_on"], pencil_on=p.get("pencil_on", True), is_split_half=p.get("is_split_half", False)
         )
         base_drag = min(0.985, max(0.82, native_drag + surf_spec["drag_offset"] - DESK_GRIP_EXTRA))
+        if p.get("glide_boost"):
+            base_drag = min(0.985, base_drag + 0.03)
 
-        if surf_spec["id"] == "worn" and speed > 8:
+        if desk_hazards_active(surf_spec) and speed > 8:
             for h in WORN_HAZARDS:
                 if point_in_oriented_ellipse((body.position.x, body.position.y), h):
                     if h["kind"] == "deadzone":
                         base_drag -= 0.068
-                        body.angular_velocity *= 0.85
+                        body.angular_velocity *= 0.85 ** hz_scale
                     elif h["kind"] == "streak":
                         base_drag -= 0.016
                         twist = 0.025 if is_rubber_grip else 0.062
-                        body.angular_velocity += twist * (1 if math.sin(h["angle"]) >= 0 else -1)
+                        body.angular_velocity += twist * hz_scale * (1 if math.sin(h["angle"]) >= 0 else -1)
                     else:
                         base_drag -= 0.015
                         jolt = 0.014 if is_rubber_grip else 0.032
-                        body.angular_velocity += jolt * (1 if (int(h["pos"][0]) % 2 == 0) else -1)
+                        body.angular_velocity += jolt * hz_scale * (1 if (int(h["pos"][0]) % 2 == 0) else -1)
                     break
 
-        sub_drag = max(0.80, base_drag) ** (1.0 / substeps)
+        sub_drag = max(0.80, base_drag) ** (dt * 60.0)
         body.velocity.x *= sub_drag
         body.velocity.y *= sub_drag
         body.angular_velocity *= sub_drag
@@ -1857,6 +2111,11 @@ def step_desk_physics(sim_pens, surf_spec, dt, substeps=PHYSICS_SUBSTEPS):
     for i in range(len(sim_pens)):
         for j in range(i + 1, len(sim_pens)):
             resolve_obb_collision(sim_pens[i], sim_pens[j])
+
+    if OBSTACLES:
+        for ob in active_obstacles():
+            for p in sim_pens:
+                resolve_obb_collision(p, ob["pen"])
 
 
 def execute_flick_on_pen(active_pen, player_idx, grab_pt, target_pull_vec):
@@ -1896,6 +2155,21 @@ def execute_flick_on_pen(active_pen, player_idx, grab_pt, target_pull_vec):
             power_mult *= 1.25
             body.elasticity = 1.15
             body.set_moment(body.moment * 0.65)
+
+    if player_idx == 0 and game_mode == "survival" and surv["armed"]:
+        used = list(surv["armed"])
+        if "power" in used:
+            power_mult *= 1.5
+            body.mass *= 1.45
+            body.inv_mass = 1.0 / body.mass
+        if "speed" in used:
+            power_mult *= 1.25
+            active_pen["glide_boost"] = True
+        survival_consume_boosters(used)
+        fx_used = [k for k in used if k in BOOST_FX_COLORS]
+        if fx_used:
+            active_pen["boost_fx"] = fx_used
+            fx_boost_burst((body.position.x, body.position.y), fx_used)
 
     power = clamped_pull * power_mult * FLICK_POWER_SCALE
     angle = math.atan2(dy, dx)
@@ -2022,7 +2296,7 @@ def simulate_cpu_shot(grab_pt, pull_vec, cap_on_state):
     if p1_edge_margin < 55.0:
         score -= (55.0 - p1_edge_margin) * 4.5
 
-    if surf_spec["id"] == "worn":
+    if desk_hazards_active(surf_spec):
         for h in WORN_HAZARDS:
             if h["kind"] == "deadzone" and point_in_oriented_ellipse((p1x, p1y), h):
                 score -= 280.0
@@ -2143,7 +2417,6 @@ def _clamp_point_to_screen(x, y, margin_x=115, margin_y=55):
     return cx, cy
 
 
-# --- Impact Particle Burst, Graze Puffs, Shake & Comic Ring-Out System ---
 fx_state = {"parts": [], "texts": [], "shake": 0.0}
 
 
@@ -2162,12 +2435,50 @@ def fx_burst(x, y, count, color, spd=260.0):
         })
 
 
-def fx_floater(text, x, y, color=(255, 233, 168)):
+BOOST_FX_COLORS = {"power": (255, 150, 190), "speed": (130, 215, 255)}
+
+
+def fx_bubbles(x, y, count, colors, spd, r_lo, r_hi, rise=0.0):
+    for _ in range(int(count)):
+        a = random.uniform(0.0, math.tau)
+        v = spd * (0.3 + random.random())
+        fx_state["parts"].append({
+            "x": float(x) + random.uniform(-6, 6), "y": float(y) + random.uniform(-6, 6),
+            "vx": math.cos(a) * v, "vy": math.sin(a) * v - rise,
+            "life": 0.55 + random.random() * 0.5,
+            "color": random.choice(colors),
+            "r": random.uniform(r_lo, r_hi),
+            "ring": True,
+        })
+
+
+def fx_boost_burst(pos, kinds):
+    x, y = pos
+    if "power" in kinds:
+        fx_bubbles(x, y, 20, [(255, 150, 190), (255, 224, 120), (255, 255, 255)], 300.0, 4.0, 9.0, rise=30.0)
+        fx_state["shake"] = max(fx_state["shake"], 7.0)
+    if "speed" in kinds:
+        fx_bubbles(x, y, 14, [(130, 215, 255), (190, 235, 255)], 220.0, 3.0, 6.0, rise=10.0)
+
+
+def fx_boost_trail(pen):
+    kinds = pen.get("boost_fx")
+    if not kinds:
+        return
+    body = pen["body"]
+    for kind in kinds:
+        if kind == "power":
+            fx_bubbles(body.position.x, body.position.y, 1, [(255, 150, 190), (255, 224, 120)], 40.0, 3.0, 7.0, rise=22.0)
+        elif kind == "speed":
+            fx_bubbles(body.position.x, body.position.y, 2, [(130, 215, 255), (190, 235, 255)], 30.0, 2.0, 4.0, rise=12.0)
+
+
+def fx_floater(text, x, y, color=(255, 233, 168), life=2.65):
     fx_state["texts"].append({
         "text": str(text),
         "x": float(x),
         "y": float(y),
-        "life": 1.6,
+        "life": float(life),
         "color": color,
     })
 
@@ -2241,8 +2552,8 @@ def create_comic_ringout_bubble(world_pos, is_self_out=False, is_double_out=Fals
         "tilt_deg": random.uniform(-6.5, 6.5),
         "fill": fill_col,
         "text_color": txt_col,
-        "life": 0.78,
-        "max_life": 0.78,
+        "life": 1.15,
+        "max_life": 1.15,
     }
 
 
@@ -2263,12 +2574,15 @@ def step_and_draw_fx(surface, bubbles_list, dt, bubble_surface=None):
             r = max(1, int(round(p["r"] * fade)))
             c = p["color"][:3]
             draw_c = (int(c[0] * fade), int(c[1] * fade), int(c[2] * fade))
-            pygame.draw.circle(surface, draw_c, (int(p["x"]), int(p["y"])), r)
+            if p.get("ring"):
+                pygame.draw.circle(surface, draw_c, (int(p["x"]), int(p["y"])), r + 2, width=2)
+            else:
+                pygame.draw.circle(surface, draw_c, (int(p["x"]), int(p["y"])), r)
     fx_state["parts"] = kept_parts
 
     kept_texts = []
     for t in fx_state["texts"]:
-        t["y"] -= 28.0 * dt
+        t["y"] -= 14.0 * dt
         t["life"] -= dt
         if t["life"] > 0:
             kept_texts.append(t)
@@ -2465,13 +2779,14 @@ def draw_pinned_report_slip(surface, rect, hovered):
     mp = student_stats.get("matches_played", 0)
     mw = student_stats.get("matches_won", 0)
     ml = max(0, mp - mw)
+    best_w = get_best_survival_wave()
 
     hdr_s = chalk_rules_sub.render("STUDENT REPORT CARD", True, (85, 65, 42))
-    wlp_s = chalk_rules_hdr.render(f"W:{mw}   L:{ml}   P:{mp}", True, (28, 34, 38))
+    wlp_s = chalk_rules_sub.render(f"W:{mw} L:{ml} P:{mp} • WAVE {best_w}", True, (28, 34, 38))
     cta_s = chalk_rules_sub.render("OPEN REPORT CARD →", True, (30, 95, 165) if hovered else (45, 110, 175))
 
     surface.blit(hdr_s, (rect.x + 14, rect.y + 13))
-    surface.blit(wlp_s, (rect.x + 14, rect.y + 42))
+    surface.blit(wlp_s, (rect.x + 14, rect.y + 45))
     surface.blit(cta_s, (rect.x + 14, rect.y + 79))
 
 
@@ -2508,10 +2823,10 @@ def draw_blackboard_menu(surface, mouse_pos, mode_rects, opp_rects, rules_btn_re
         hl2.fill((255, 255, 255, 20))
         surface.blit(hl2, HAPTIC_BTN_RECT.topleft)
     draw_chalk_rect(surface, HAPTIC_BTN_RECT, h_col, width=3 if h_hov else 2)
-    h_lbl = chalk_rules_sub.render("VIBRATION: ON" if h_on else "VIBRATION: OFF", True, h_col)
+    h_lbl = chalk_rules_sub.render("HAPTICS: ON" if h_on else "HAPTICS: OFF", True, h_col)
     h_rect = h_lbl.get_rect(center=HAPTIC_BTN_RECT.center)
     surface.blit(h_lbl, h_rect)
-    if not h_on:   # chalk strike-through when switched off
+    if not h_on:
         pygame.draw.line(surface, h_col, (h_rect.left - 4, h_rect.centery + 1), (h_rect.right + 4, h_rect.centery - 1), 2)
 
     for i, m in enumerate(MODES):
@@ -2543,6 +2858,30 @@ def draw_blackboard_menu(surface, mouse_pos, mode_rects, opp_rects, rules_btn_re
         draw_chalk_rect(surface, btn, accent if hovered else chalk_dim, width=2)
         play_lbl = chalk_sub_font.render("PLAY", True, accent if hovered else chalk_white)
         surface.blit(play_lbl, play_lbl.get_rect(center=btn.center))
+
+    s_rect = SURVIVAL_RECT
+    s_hov = s_rect.collidepoint(mouse_pos)
+    s_acc = (255, 225, 110)
+    if s_hov:
+        hl3 = pygame.Surface((s_rect.width, s_rect.height), pygame.SRCALPHA)
+        hl3.fill((255, 255, 255, 18))
+        surface.blit(hl3, s_rect.topleft)
+    draw_chalk_rect(surface, s_rect, s_acc if s_hov else chalk_dim, width=3 if s_hov else 2)
+    st = chalk_pill_font.render("SURVIVAL: LAST MAN STANDING", True, chalk_white)
+    surface.blit(st, (s_rect.x + 22, s_rect.y + 7))
+    stag = chalk_rules_sub.render("2 or 4 pens  •  endless waves  •  fallen pens revive every 5 waves", True, s_acc)
+    surface.blit(stag, (s_rect.x + 22, s_rect.y + 32))
+    best_txt = chalk_rules_sub.render(f"Best  2-pen: {SURV_BEST['2']}   4-pen: {SURV_BEST['4']}", True, chalk_dim)
+    surface.blit(best_txt, best_txt.get_rect(midright=(s_rect.right - (270 if SURV_RUN_INFO else 130), s_rect.centery)))
+    if SURV_RUN_INFO:
+        rs_hov = SURV_RESUME_RECT.collidepoint(mouse_pos)
+        draw_chalk_rect(surface, SURV_RESUME_RECT, (255, 225, 110) if rs_hov else chalk_white, width=3 if rs_hov else 2)
+        rs_txt = chalk_rules_sub.render(f"RESUME WAVE {SURV_RUN_INFO['wave']}", True, (255, 225, 110) if rs_hov else chalk_white)
+        surface.blit(rs_txt, rs_txt.get_rect(center=SURV_RESUME_RECT.center))
+    s_btn = pygame.Rect(s_rect.right - 108, s_rect.y + 10, 90, 36)
+    draw_chalk_rect(surface, s_btn, s_acc if s_hov else chalk_dim, width=2)
+    s_play = chalk_sub_font.render("PLAY", True, s_acc if s_hov else chalk_white)
+    surface.blit(s_play, s_play.get_rect(center=s_btn.center))
 
     opp_hdr = chalk_pill_font.render("OPPONENT:", True, chalk_dim)
     surface.blit(opp_hdr, (opp_rects[0].x - opp_hdr.get_width() - 14, opp_rects[0].centery - opp_hdr.get_height() // 2))
@@ -2580,13 +2919,20 @@ def draw_student_report_card(surface, mouse_pos, back_rect, reset_btn_rect, conf
 
     rank_str = f"Rank: {get_student_rank(student_stats)}"
     rank_s = rc_small_bold.render(rank_str, True, (255, 225, 125))
-    surface.blit(rank_s, (sheet.x + 430, sheet.y + 35))
+    surface.blit(rank_s, (sheet.x + 410, sheet.y + 35))
+
+    pg_hov = REPORT_PAGE_BTN_RECT.collidepoint(mouse_pos)
+    pygame.draw.rect(surface, (82, 108, 142) if pg_hov else (54, 76, 106), REPORT_PAGE_BTN_RECT, border_radius=8)
+    pygame.draw.rect(surface, (250, 236, 188), REPORT_PAGE_BTN_RECT, width=2, border_radius=8)
+    pg_lbl = rc_hdr_font.render("< OVERALL" if report_page == 1 else "SURVIVAL >", True, (255, 255, 255))
+    surface.blit(pg_lbl, pg_lbl.get_rect(center=REPORT_PAGE_BTN_RECT.center))
 
     b_hov = back_rect.collidepoint(mouse_pos)
-    pygame.draw.rect(surface, (82, 108, 142) if b_hov else (54, 76, 106), back_rect, border_radius=8)
-    pygame.draw.rect(surface, (250, 236, 188), back_rect, width=2, border_radius=8)
+    r_draw = pygame.Rect(sheet.right - 16 - back_rect.width, sheet.y + 23, back_rect.width, back_rect.height)
+    pygame.draw.rect(surface, (82, 108, 142) if b_hov else (54, 76, 106), r_draw, border_radius=8)
+    pygame.draw.rect(surface, (250, 236, 188), r_draw, width=2, border_radius=8)
     b_lbl = rc_hdr_font.render("< BACK", True, (255, 255, 255))
-    surface.blit(b_lbl, b_lbl.get_rect(center=back_rect.center))
+    surface.blit(b_lbl, b_lbl.get_rect(center=r_draw.center))
 
     mp = student_stats.get("matches_played", 0)
     mw = student_stats.get("matches_won", 0)
@@ -2610,9 +2956,17 @@ def draw_student_report_card(surface, mouse_pos, back_rect, reset_btn_rect, conf
     pygame.draw.rect(surface, (234, 223, 192), summary_box, border_radius=6)
     pygame.draw.rect(surface, (168, 146, 108), summary_box, width=2, border_radius=6)
 
-    s1 = rc_body_bold.render(f"Overall Grade: {overall_grade}", True, (30, 38, 48))
-    s2 = rc_body_bold.render(f"Record: {mw}W – {ml}L ({mp}P)", True, (30, 38, 48))
-    s3 = rc_body_bold.render(f"Accuracy: {int(acc_rate * 100)}%", True, (30, 38, 48))
+    best2, best4 = SURV_BEST.get("2", 0), SURV_BEST.get("4", 0)
+    surv_runs_cnt = max(int(student_stats.get("surv_runs", 0)), int(student_stats.get("survival_runs", 0)))
+    surv_waves_cnt = max(int(student_stats.get("surv_waves", 0)), int(student_stats.get("survival_waves_total", 0)))
+    if report_page == 1:
+        s1 = rc_body_bold.render(f"Survival Runs: {surv_runs_cnt}", True, (30, 38, 48))
+        s2 = rc_body_bold.render(f"Best: {best2} (2-pen) • {best4} (4-pen)", True, (30, 38, 48))
+        s3 = rc_body_bold.render(f"Waves Cleared: {surv_waves_cnt}", True, (30, 38, 48))
+    else:
+        s1 = rc_body_bold.render(f"Overall Grade: {overall_grade}", True, (30, 38, 48))
+        s2 = rc_body_bold.render(f"Record: {mw}W – {ml}L ({mp}P)", True, (30, 38, 48))
+        s3 = rc_body_bold.render(f"Accuracy: {int(acc_rate * 100)}%", True, (30, 38, 48))
     surface.blit(s1, (summary_box.x + 18, summary_box.y + 13))
     surface.blit(s2, (summary_box.x + 245, summary_box.y + 13))
     surface.blit(s3, (summary_box.x + 515, summary_box.y + 13))
@@ -2620,6 +2974,10 @@ def draw_student_report_card(surface, mouse_pos, back_rect, reset_btn_rect, conf
     promoted = (mp >= 2 and win_rate >= 0.5)
     stamp_txt = "HONOR STANDING" if promoted else ("FRESH FILE" if mp == 0 else "IN PROGRESS")
     stamp_col = (34, 118, 66) if promoted else ((70, 90, 120) if mp == 0 else (172, 54, 44))
+    if report_page == 1:
+        best_any = max(best2, best4)
+        stamp_txt = "NO RUNS YET" if surv_runs_cnt == 0 else survival_tier(best_any + 1)
+        stamp_col = (70, 90, 120) if surv_runs_cnt == 0 else ((34, 118, 66) if best_any >= 19 else (172, 54, 44))
     stamp_rect = pygame.Rect(summary_box.right - 210, summary_box.y + 7, 192, 36)
     pygame.draw.rect(surface, (250, 245, 232), stamp_rect, border_radius=5)
     pygame.draw.rect(surface, stamp_col, stamp_rect, width=2, border_radius=5)
@@ -2632,72 +2990,79 @@ def draw_student_report_card(surface, mouse_pos, back_rect, reset_btn_rect, conf
     right_x = sheet.x + 20 + left_w + 16
     right_w = (sheet.width - 40) - left_w - 16
 
-    subj_box = pygame.Rect(sheet.x + 20, mid_top, left_w, mid_h)
-    pygame.draw.rect(surface, (236, 226, 196), subj_box, border_radius=8)
-    pygame.draw.rect(surface, (168, 146, 108), subj_box, width=2, border_radius=8)
+    if report_page == 0:
+        subj_box = pygame.Rect(sheet.x + 20, mid_top, left_w, mid_h)
+        pygame.draw.rect(surface, (236, 226, 196), subj_box, border_radius=8)
+        pygame.draw.rect(surface, (168, 146, 108), subj_box, width=2, border_radius=8)
 
-    surface.blit(rc_hdr_font.render("SUBJECTS & GRADES", True, (36, 44, 54)), (subj_box.x + 20, subj_box.y + 10))
-    pygame.draw.line(surface, (168, 146, 108), (subj_box.x + 18, subj_box.y + 40), (subj_box.right - 18, subj_box.y + 40), 2)
+        surface.blit(rc_hdr_font.render("SUBJECTS & GRADES", True, (36, 44, 54)), (subj_box.x + 20, subj_box.y + 10))
+        pygame.draw.line(surface, (168, 146, 108), (subj_box.x + 18, subj_box.y + 40), (subj_box.right - 18, subj_box.y + 40), 2)
 
-    subjects = [
-        ("Flick Marksmanship", f"{contacts}/{flicks} hits", grade_from_ratio(acc_rate) if flicks > 0 else "—", (45, 115, 225)),
-        ("Ring-Out & KO Craft", f"{kos} forced / {self_kos} self", grade_from_ratio(ko_rate) if mp > 0 else "—", (210, 70, 62)),
-        ("Cap & Gear Tactics", f"{caps} flips • {splits} splits", grade_from_ratio(cap_rate) if mp > 0 else "—", (44, 145, 92)),
-        ("Match Record", f"{mw}W – {ml}L ({mp} played)", grade_from_ratio(win_rate) if mp > 0 else "—", (145, 95, 35)),
-    ]
+        subjects = [
+            ("Flick Marksmanship", f"{contacts}/{flicks} hits", grade_from_ratio(acc_rate) if flicks > 0 else "—", (45, 115, 225)),
+            ("Ring-Out & KO Craft", f"{kos} forced / {self_kos} self", grade_from_ratio(ko_rate) if mp > 0 else "—", (210, 70, 62)),
+            ("Cap & Gear Tactics", f"{caps} flips • {splits} splits", grade_from_ratio(cap_rate) if mp > 0 else "—", (44, 145, 92)),
+            ("Match Record", f"{mw}W – {ml}L ({mp} played)", grade_from_ratio(win_rate) if mp > 0 else "—", (145, 95, 35)),
+        ]
 
-    for idx, (s_name, s_stat, s_grade, marker_col) in enumerate(subjects):
-        ry = subj_box.y + 48 + idx * 65
-        row_rect = pygame.Rect(subj_box.x + 14, ry, subj_box.width - 28, 56)
-        row_bg = (247, 240, 218) if idx % 2 == 0 else (230, 218, 186)
-        pygame.draw.rect(surface, row_bg, row_rect, border_radius=6)
+        for idx, (s_name, s_stat, s_grade, marker_col) in enumerate(subjects):
+            ry = subj_box.y + 48 + idx * 65
+            row_rect = pygame.Rect(subj_box.x + 14, ry, subj_box.width - 28, 56)
+            row_bg = (247, 240, 218) if idx % 2 == 0 else (230, 218, 186)
+            pygame.draw.rect(surface, row_bg, row_rect, border_radius=6)
 
-        pygame.draw.circle(surface, marker_col, (row_rect.x + 16, row_rect.centery), 6)
-        surface.blit(rc_body_bold.render(s_name, True, (28, 34, 42)), (row_rect.x + 32, row_rect.y + 15))
-        surface.blit(rc_small_font.render(_fit_line_to_width(s_stat, rc_small_font, 195), True, (82, 70, 54)), (row_rect.x + 275, row_rect.y + 16))
+            pygame.draw.circle(surface, marker_col, (row_rect.x + 16, row_rect.centery), 6)
+            surface.blit(rc_body_bold.render(s_name, True, (28, 34, 42)), (row_rect.x + 32, row_rect.y + 15))
+            surface.blit(rc_small_font.render(_fit_line_to_width(s_stat, rc_small_font, 195), True, (82, 70, 54)), (row_rect.x + 275, row_rect.y + 16))
 
-        g_badge = pygame.Rect(row_rect.right - 74, row_rect.y + 6, 62, 44)
-        g_col = (165, 42, 36) if s_grade in ("A+", "A") else ((34, 112, 68) if s_grade in ("C", "D") else (36, 76, 142))
-        pygame.draw.rect(surface, (252, 248, 236), g_badge, border_radius=6)
-        pygame.draw.rect(surface, g_col, g_badge, width=2, border_radius=6)
-        g_surf = rc_grade_font.render(s_grade, True, g_col)
-        surface.blit(g_surf, g_surf.get_rect(center=g_badge.center))
+            g_badge = pygame.Rect(row_rect.right - 74, row_rect.y + 6, 62, 44)
+            g_col = (165, 42, 36) if s_grade in ("A+", "A") else ((34, 112, 68) if s_grade in ("C", "D") else (36, 76, 142))
+            pygame.draw.rect(surface, (252, 248, 236), g_badge, border_radius=6)
+            pygame.draw.rect(surface, g_col, g_badge, width=2, border_radius=6)
+            g_surf = rc_grade_font.render(s_grade, True, g_col)
+            surface.blit(g_surf, g_surf.get_rect(center=g_badge.center))
 
-    perf_box = pygame.Rect(right_x, mid_top, right_w, mid_h)
-    pygame.draw.rect(surface, (236, 226, 196), perf_box, border_radius=8)
-    pygame.draw.rect(surface, (168, 146, 108), perf_box, width=2, border_radius=8)
+        perf_box = pygame.Rect(right_x, mid_top, right_w, mid_h)
+        pygame.draw.rect(surface, (236, 226, 196), perf_box, border_radius=8)
+        pygame.draw.rect(surface, (168, 146, 108), perf_box, width=2, border_radius=8)
 
-    assess_title, assess_col, _ = get_monitor_assessment(student_stats)
-    surface.blit(rc_hdr_font.render("STUDENT PROFILE", True, (36, 44, 54)), (perf_box.x + 18, perf_box.y + 10))
-    pygame.draw.line(surface, (168, 146, 108), (perf_box.x + 16, perf_box.y + 40), (perf_box.right - 16, perf_box.y + 40), 2)
+        assess_title, assess_col, _ = get_monitor_assessment(student_stats)
+        surface.blit(rc_hdr_font.render("STUDENT PROFILE", True, (36, 44, 54)), (perf_box.x + 18, perf_box.y + 10))
+        pygame.draw.line(surface, (168, 146, 108), (perf_box.x + 16, perf_box.y + 40), (perf_box.right - 16, perf_box.y + 40), 2)
 
-    surface.blit(rc_hdr_font.render(_fit_line_to_width(assess_title, rc_hdr_font, perf_box.width - 36), True, assess_col), (perf_box.x + 18, perf_box.y + 46))
+        surface.blit(rc_hdr_font.render(_fit_line_to_width(assess_title, rc_hdr_font, perf_box.width - 36), True, assess_col), (perf_box.x + 18, perf_box.y + 46))
 
-    earned_titles = get_earned_titles(student_stats)
-    if earned_titles:
-        title_line = "Earned: " + ", ".join(earned_titles[:2])
-        surface.blit(rc_small_font.render(_fit_line_to_width(title_line, rc_small_font, perf_box.width - 36), True, (42, 74, 128)), (perf_box.x + 18, perf_box.y + 73))
-        rec_top_y = perf_box.y + 100
+        earned_titles = get_earned_titles(student_stats)
+        if earned_titles:
+            title_line = "Earned: " + ", ".join(earned_titles[:2])
+            surface.blit(rc_small_font.render(_fit_line_to_width(title_line, rc_small_font, perf_box.width - 36), True, (42, 74, 128)), (perf_box.x + 18, perf_box.y + 73))
+            rec_top_y = perf_box.y + 100
+        else:
+            rec_top_y = perf_box.y + 78
+
+        pygame.draw.line(surface, (192, 174, 138), (perf_box.x + 16, rec_top_y), (perf_box.right - 16, rec_top_y), 1)
+        surface.blit(rc_small_bold.render("ALL-TIME RECORDS", True, (36, 44, 54)), (perf_box.x + 18, rec_top_y + 6))
+
+        fav_pen_str = get_favourite_pen_summary(student_stats)
+        best_perf_str = get_best_performer_summary(student_stats)
+
+        easy_pen_str, struggle_pen_str = get_matchup_scouting(student_stats)
+        career_rows = [
+            ("Best Flick", format_chalks(best_flick_c)),
+            ("Win / Unbeaten", f"{student_stats.get('best_win_streak', 0)}W / {student_stats.get('best_unbeaten_streak', 0)}U"),
+            ("Favourite Pen", fav_pen_str),
+            ("Best Performer", best_perf_str),
+            ("Easily Benches", easy_pen_str),
+            ("Struggles vs.", struggle_pen_str),
+        ]
+        for i, (c_lbl, c_val) in enumerate(career_rows):
+            cy = rec_top_y + 26 + i * 27
+            surface.blit(rc_small_font.render(c_lbl, True, (42, 48, 56)), (perf_box.x + 18, cy))
+            v_s = rc_small_bold.render(_fit_line_to_width(c_val, rc_small_bold, perf_box.width - 145), True, (26, 32, 40))
+            surface.blit(v_s, (perf_box.right - 18 - v_s.get_width(), cy))
+
     else:
-        rec_top_y = perf_box.y + 78
-
-    pygame.draw.line(surface, (192, 174, 138), (perf_box.x + 16, rec_top_y), (perf_box.right - 16, rec_top_y), 1)
-    surface.blit(rc_small_bold.render("ALL-TIME RECORDS", True, (36, 44, 54)), (perf_box.x + 18, rec_top_y + 6))
-
-    fav_pen_str = get_favourite_pen_summary(student_stats)
-    best_perf_str = get_best_performer_summary(student_stats)
-
-    career_rows = [
-        ("Best Flick", format_chalks(best_flick_c)),
-        ("Total Distance", format_chalks(total_dist_c)),
-        ("Favourite Pen", fav_pen_str),
-        ("Best Performer", best_perf_str),
-    ]
-    for i, (c_lbl, c_val) in enumerate(career_rows):
-        cy = rec_top_y + 28 + i * 32
-        surface.blit(rc_small_font.render(c_lbl, True, (42, 48, 56)), (perf_box.x + 18, cy))
-        v_s = rc_small_bold.render(_fit_line_to_width(c_val, rc_small_bold, perf_box.width - 145), True, (26, 32, 40))
-        surface.blit(v_s, (perf_box.right - 18 - v_s.get_width(), cy))
+        _draw_report_survival_mid(surface, mid_top, mid_h, sheet, left_w, right_x, right_w)
 
     rem_box = pygame.Rect(sheet.x + 20, sheet.y + 466, sheet.width - 40, 130)
     pygame.draw.rect(surface, (236, 226, 196), rem_box, border_radius=8)
@@ -2733,7 +3098,73 @@ def draw_student_report_card(surface, mouse_pos, back_rect, reset_btn_rect, conf
         if mp == 0
         else f"“{assess_note}” ({format_chalks(total_dist_c)} logged across {mp} {'match' if mp == 1 else 'matches'})"
     )
+    if report_page == 1:
+        combined_remark = f"“{survival_report_remark()}”"
     draw_wrapped_chalk_text(surface, combined_remark, rc_body_font, (28, 34, 42), rem_box.x + 20, rem_box.y + 46, rem_box.width - 40, line_height=26, max_bottom=rem_box.bottom - 8)
+
+
+def survival_report_remark():
+    best = max(SURV_BEST.get("2", 0), SURV_BEST.get("4", 0))
+    runs = max(int(student_stats.get("surv_runs", 0)), int(student_stats.get("survival_runs", 0)))
+    if runs == 0:
+        return "No survival runs on file. The desk is waiting for its first brave student."
+    if best < 5:
+        return "Still warming up the desk. A few more waves and the revives start to matter."
+    if best < 12:
+        return "Solid survival instincts. The hazards are about to get interesting."
+    if best < 19:
+        return "Clearing real waves now. Extra Class is only a few desks away."
+    if best < 34:
+        return "Extra Class is in session, and you are still standing. The Eraser noticed."
+    if best < 59:
+        return "After hours and still flicking. The caretaker is starting to worry."
+    return "A legend of the late shift. They are writing your wave numbers on the wall."
+
+
+def _draw_report_survival_mid(surface, mid_top, mid_h, sheet, left_w, right_x, right_w):
+    st = student_stats
+    subj_box = pygame.Rect(sheet.x + 20, mid_top, left_w, mid_h)
+    pygame.draw.rect(surface, (236, 226, 196), subj_box, border_radius=8)
+    pygame.draw.rect(surface, (168, 146, 108), subj_box, width=2, border_radius=8)
+    surface.blit(rc_hdr_font.render("SURVIVAL RECORDS", True, (36, 44, 54)), (subj_box.x + 20, subj_box.y + 10))
+    pygame.draw.line(surface, (168, 146, 108), (subj_box.x + 18, subj_box.y + 40), (subj_box.right - 18, subj_box.y + 40), 2)
+    easy_p, tough_p = get_matchup_scouting(st)
+    rows = [
+        ("Longest Clean Streak", f"{st.get('surv_best_clean', 0)} waves without losing a pen", (45, 115, 225)),
+        ("Longest KO Streak", f"{st.get('surv_best_ko', 0)} knockouts in a row", (210, 70, 62)),
+        ("Boss Waves Beaten", f"{st.get('surv_bosses', 0)} Long Eraser bosses", (44, 145, 92)),
+        ("Boosters / Respawns", f"{st.get('surv_boosters_earned', 0)} earned • {st.get('surv_respawns', 0)} respawns", (145, 95, 35)),
+        ("Waves Cleared", f"{max(int(st.get('surv_waves', 0)), int(st.get('survival_waves_total', 0)))} in total", (150, 90, 190)),
+        ("Easily Benches", easy_p, (34, 118, 66)),
+        ("Struggles Against", tough_p, (172, 54, 44)),
+    ]
+    for i, (lbl, val, col) in enumerate(rows):
+        row = pygame.Rect(subj_box.x + 14, subj_box.y + 48 + i * 37, subj_box.width - 28, 33)
+        pygame.draw.rect(surface, (247, 240, 218) if i % 2 == 0 else (230, 218, 186), row, border_radius=6)
+        pygame.draw.circle(surface, col, (row.x + 14, row.centery), 6)
+        surface.blit(rc_body_bold.render(lbl, True, (28, 34, 42)), (row.x + 30, row.y + 6))
+        v = rc_small_bold.render(_fit_line_to_width(val, rc_small_bold, 300), True, (26, 32, 40))
+        surface.blit(v, (row.right - 14 - v.get_width(), row.y + 8))
+
+    perf_box = pygame.Rect(right_x, mid_top, right_w, mid_h)
+    pygame.draw.rect(surface, (236, 226, 196), perf_box, border_radius=8)
+    pygame.draw.rect(surface, (168, 146, 108), perf_box, width=2, border_radius=8)
+    surface.blit(rc_hdr_font.render("TIER LADDER", True, (36, 44, 54)), (perf_box.x + 18, perf_box.y + 10))
+    pygame.draw.line(surface, (168, 146, 108), (perf_box.x + 16, perf_box.y + 40), (perf_box.right - 16, perf_box.y + 40), 2)
+    best = max(SURV_BEST.get("2", 0), SURV_BEST.get("4", 0))
+    runs_cnt = max(int(st.get("surv_runs", 0)), int(st.get("survival_runs", 0)))
+    for i, (threshold, name) in enumerate(reversed(SURVIVAL_TIERS)):
+        reached = best >= threshold - 1 and runs_cnt > 0
+        ry = perf_box.y + 48 + i * 33
+        surface.blit(rc_small_bold.render(name.title(), True, (28, 34, 42) if reached else (140, 130, 112)), (perf_box.x + 20, ry))
+        surface.blit(rc_small_font.render(f"wave {threshold}", True, (82, 70, 54)), (perf_box.x + 250, ry + 1))
+        tag = "REACHED" if reached else "locked"
+        tcol = (34, 118, 66) if reached else (150, 140, 120)
+        t_s = rc_small_bold.render(tag, True, tcol)
+        surface.blit(t_s, (perf_box.right - 20 - t_s.get_width(), ry))
+    pygame.draw.line(surface, (192, 174, 138), (perf_box.x + 16, perf_box.y + 256), (perf_box.right - 16, perf_box.y + 256), 1)
+    surface.blit(rc_small_bold.render(f"Best 2-pen run: {SURV_BEST.get('2', 0)}", True, (36, 44, 54)), (perf_box.x + 20, perf_box.y + 266))
+    surface.blit(rc_small_bold.render(f"Best 4-pen run: {SURV_BEST.get('4', 0)}", True, (36, 44, 54)), (perf_box.x + 20, perf_box.y + 288))
 
 
 def get_rules_item_card_rects(board_inner):
@@ -2833,7 +3264,7 @@ def draw_rules_board(surface, mouse_pos, active_tab, tab_rects, back_rect):
     surface.blit(b_lbl, b_lbl.get_rect(center=back_rect.center))
 
     hdr = chalk_title_font.render("CLASS RULES", True, chalk_white)
-    surface.blit(hdr, hdr.get_rect(center=(WIDTH // 2 + 40, 52)))
+    surface.blit(hdr, hdr.get_rect(center=(WIDTH // 2, 46)))
 
     tab_labels = ["MODES", "SURFACES", "PENS & ITEMS"]
     tab_accents = [(145, 210, 255), (255, 225, 125), (155, 240, 185)]
@@ -2854,19 +3285,38 @@ def draw_rules_board(surface, mouse_pos, active_tab, tab_rects, back_rect):
     content_h = board_inner.bottom - content_top - 12
 
     if active_tab == 0:
+        top_h = int(content_h * 0.54)
+        bot_y = content_top + top_h + 12
+        bot_h = content_h - top_h - 12
         col_w = (board_inner.width - 64) // 3
         for idx, m in enumerate(MODES):
             cx = board_inner.x + 16 + idx * (col_w + 16)
-            box = pygame.Rect(cx, content_top, col_w, content_h)
+            box = pygame.Rect(cx, content_top, col_w, top_h)
             draw_chalk_rect(surface, box, m["chalk_accent"], width=2)
             text_w = box.width - 28
-            surface.blit(chalk_rules_hdr.render(_fit_line_to_width(m["title"], chalk_rules_hdr, text_w), True, chalk_white), (box.x + 14, box.y + 14))
-            surface.blit(chalk_rules_sub.render(_fit_line_to_width(m["tag"], chalk_rules_sub, text_w), True, m["chalk_accent"]), (box.x + 14, box.y + 44))
-            pygame.draw.line(surface, chalk_dim, (box.x + 12, box.y + 72), (box.right - 12, box.y + 72), 1)
-            yy = box.y + 84
+            surface.blit(chalk_rules_hdr.render(_fit_line_to_width(m["title"], chalk_rules_hdr, text_w), True, chalk_white), (box.x + 14, box.y + 10))
+            surface.blit(chalk_rules_sub.render(_fit_line_to_width(m["tag"], chalk_rules_sub, text_w), True, m["chalk_accent"]), (box.x + 14, box.y + 36))
+            pygame.draw.line(surface, chalk_dim, (box.x + 12, box.y + 60), (box.right - 12, box.y + 60), 1)
+            yy = box.y + 68
             for ln in m["desc"]:
-                used = draw_wrapped_chalk_text(surface, ln, chalk_rules_body, chalk_white, box.x + 14, yy, text_w, line_height=28, max_bottom=box.bottom - 10)
-                yy += used + 12
+                used = draw_wrapped_chalk_text(surface, ln, chalk_rules_sub, chalk_white, box.x + 14, yy, text_w, line_height=22, max_bottom=box.bottom - 6)
+                yy += used + 6
+
+        s_box = pygame.Rect(board_inner.x + 16, bot_y, board_inner.width - 32, bot_h)
+        s_acc = SURVIVAL_MODE_RULE_CARD["chalk_accent"]
+        draw_chalk_rect(surface, s_box, s_acc, width=2)
+        surface.blit(chalk_rules_hdr.render(SURVIVAL_MODE_RULE_CARD["title"], True, chalk_white), (s_box.x + 16, s_box.y + 10))
+        tag_s = chalk_rules_sub.render(SURVIVAL_MODE_RULE_CARD["tag"], True, s_acc)
+        surface.blit(tag_s, (s_box.right - 16 - tag_s.get_width(), s_box.y + 13))
+        pygame.draw.line(surface, chalk_dim, (s_box.x + 14, s_box.y + 38), (s_box.right - 14, s_box.y + 38), 1)
+
+        half_w = (s_box.width - 44) // 2
+        for idx, ln in enumerate(SURVIVAL_MODE_RULE_CARD["desc"]):
+            col_i = idx % 2
+            row_i = idx // 2
+            lx = s_box.x + 16 + col_i * (half_w + 14)
+            ly = s_box.y + 46 + row_i * 58
+            draw_wrapped_chalk_text(surface, ln, chalk_rules_sub, chalk_white, lx, ly, half_w, line_height=22, max_bottom=s_box.bottom - 6)
 
     elif active_tab == 1:
         pair_w = (board_inner.width - 48) // 2
@@ -2951,16 +3401,12 @@ def _build_jagged_desk_polygon(w, h, stage):
     pts = []
     step = 26
     amp = min(9, 4 + stage)
-    # Top edge (left -> right)
     for x in range(14, w - 14, step):
         pts.append((x, rng.randint(1, amp)))
-    # Right edge (top -> bottom)
     for y in range(14, h - 14, step):
         pts.append((w - 1 - rng.randint(1, amp), y))
-    # Bottom edge (right -> left)
     for x in range(w - 14, 14, -step):
         pts.append((x, h - 1 - rng.randint(1, amp)))
-    # Left edge (bottom -> top)
     for y in range(h - 14, 14, -step):
         pts.append((rng.randint(1, amp), y))
     return pts
@@ -2977,7 +3423,6 @@ def _get_cached_desk_surface(surf_spec, desk_w=None, desk_h=None, stage=0):
 
     desk_surf = pygame.Surface((w, h), pygame.SRCALPHA)
 
-    # Diagonal warm wood gradient matching Reddit's Plane Board
     hi = surf_spec["desk_hi"]
     mid = surf_spec["desk_color"]
     lo = surf_spec["desk_lo"]
@@ -3001,7 +3446,6 @@ def _get_cached_desk_surface(surf_spec, desk_w=None, desk_h=None, stage=0):
     grad_img.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
     desk_surf.blit(grad_img, (0, 0))
 
-    # Subtle wood grain lines clipped inside the board
     grain_layer = pygame.Surface((w, h), pygame.SRCALPHA)
     if sid in ("fresh", "worn", "angled"):
         for gy in range(34, h - 12, 46):
@@ -3020,7 +3464,6 @@ def _get_cached_desk_surface(surf_spec, desk_w=None, desk_h=None, stage=0):
             for cy in (max(35, h // 5), h // 2, max(50, h - h // 5)):
                 pygame.draw.lines(grain_layer, (146, 106, 68, 170), False, [(cx - 16, cy - 7), (cx, cy + 8), (cx + 16, cy - 7)], 3)
 
-    # Stress cracks radiating inward from fractured edges during Sudden Death
     if stage > 0 and jagged_pts:
         crng = random.Random(1300 + stage * 53)
         crack_col = _shade_color(surf_spec["border_color"], -26)
@@ -3056,9 +3499,44 @@ def _get_cached_desk_surface(surf_spec, desk_w=None, desk_h=None, stage=0):
     return desk_surf
 
 
+def _draw_embedded_wave_stamp(surface, desk_rect, wave_num, is_laminated):
+    stamp_center = (desk_rect.centerx, desk_rect.centery - 6)
+    ink_col = (195, 228, 248) if is_laminated else (92, 62, 34)
+    sub_col = (155, 202, 230) if is_laminated else (118, 82, 46)
+
+    d_active = wave_stamp_state["duster_active"]
+    t = min(1.0, wave_stamp_state["duster_progress"]) if d_active else 1.0
+    prev_w = wave_stamp_state["prev_wave"]
+
+    display_wave = prev_w if (d_active and prev_w is not None and t < 0.50) else wave_num
+
+    stamp_surf = pygame.Surface((280, 96), pygame.SRCALPHA)
+    pygame.draw.line(stamp_surf, (*sub_col, 56), (34, 20), (246, 20), 2)
+    pygame.draw.line(stamp_surf, (*sub_col, 56), (34, 76), (246, 76), 2)
+    t_cur = chalk_title_font.render(f"WAVE {display_wave}", True, (*ink_col, 78))
+    stamp_surf.blit(t_cur, t_cur.get_rect(center=(140, 48)))
+    surface.blit(stamp_surf, (stamp_center[0] - 140, stamp_center[1] - 48))
+
+    if d_active:
+        d_x, d_y, tilt = _desk_duster_pos(t, desk_rect)
+        trail_w, trail_h = 150, 68
+        haze = pygame.Surface((trail_w, trail_h), pygame.SRCALPHA)
+        pygame.draw.ellipse(haze, (238, 242, 240, 38), (0, 0, trail_w, trail_h))
+        surface.blit(haze, (int(d_x - trail_w // 2), int(d_y - trail_h // 2)))
+
+        for p in wave_stamp_state["duster_dust"]:
+            alpha = max(0, min(195, int((p[4] / 0.85) * 195)))
+            r = max(2, int(p[5]))
+            ds = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+            pygame.draw.circle(ds, (238, 242, 240, alpha), (r, r), r)
+            surface.blit(ds, (int(p[0] - r), int(p[1] - r)))
+
+        draw_duster_prop(surface, (int(d_x), int(d_y)), angle_deg=tilt)
+
+
 def draw_desk(surface, surf_spec, trails):
     stage = sudden_death_stage if screen_state == "PLAY" else 0
-    # Soft offset drop shadow under desk
+    is_lam = (surf_spec["id"] == "laminated")
     shadow_surf = pygame.Surface((DESK_RECT.width, DESK_RECT.height), pygame.SRCALPHA)
     jagged_pts = _build_jagged_desk_polygon(DESK_RECT.width, DESK_RECT.height, stage)
     if jagged_pts:
@@ -3070,7 +3548,12 @@ def draw_desk(surface, surf_spec, trails):
     desk_img = _get_cached_desk_surface(surf_spec, DESK_RECT.width, DESK_RECT.height, stage=stage)
     surface.blit(desk_img, DESK_RECT.topleft)
 
-    if surf_spec["id"] == "worn":
+    if game_mode == "survival" and screen_state == "PLAY":
+        cur_w = surv["cleared"] + 1
+        trigger_desk_wave_change(cur_w)
+        _draw_embedded_wave_stamp(surface, DESK_RECT, cur_w, is_lam)
+
+    if desk_hazards_active(surf_spec):
         active_rect = get_active_desk_rect() if screen_state == "PLAY" else DESK_BASE_RECT
         dx = DESK_RECT.x - active_rect.x
         dy = DESK_RECT.y - active_rect.y
@@ -3078,16 +3561,45 @@ def draw_desk(surface, surf_spec, trails):
             hpos = (h["pos"][0] + dx, h["pos"][1] + dy)
             if active_rect.collidepoint(h["pos"][0], h["pos"][1]):
                 if h["kind"] == "deadzone":
-                    draw_rotated_ellipse(surface, (92, 66, 44), (66, 46, 28), hpos, h["rx"], h["ry"], h["angle"])
-                    draw_rotated_ellipse(surface, (76, 54, 35), None, hpos, int(h["rx"] * 0.72), int(h["ry"] * 0.72), h["angle"])
-                    dz_lbl = small_font.render("DEAD ZONE", True, (168, 136, 102))
+                    if is_lam:
+                        fill_c, edge_c, inner_c, txt_c = (24, 34, 46), (78, 114, 142), (18, 26, 36), (132, 182, 214)
+                    else:
+                        fill_c, edge_c, inner_c, txt_c = (92, 66, 44), (66, 46, 28), (76, 54, 35), (168, 136, 102)
+                    draw_rotated_ellipse(surface, fill_c, edge_c, hpos, h["rx"], h["ry"], h["angle"])
+                    draw_rotated_ellipse(surface, inner_c, None, hpos, int(h["rx"] * 0.72), int(h["ry"] * 0.72), h["angle"])
+                    dz_lbl = small_font.render("DEAD ZONE", True, txt_c)
                     surface.blit(dz_lbl, dz_lbl.get_rect(center=hpos))
                 elif h["kind"] == "streak":
-                    draw_rotated_ellipse(surface, (122, 92, 62), (102, 74, 48), hpos, h["rx"], h["ry"], h["angle"])
+                    fill_c, edge_c = ((72, 104, 128), (112, 156, 188)) if is_lam else ((122, 92, 62), (102, 74, 48))
+                    draw_rotated_ellipse(surface, fill_c, edge_c, hpos, h["rx"], h["ry"], h["angle"])
                 else:
-                    draw_rotated_ellipse(surface, (136, 104, 72), (114, 84, 56), hpos, h["rx"], h["ry"], h["angle"])
+                    fill_c, edge_c = ((84, 122, 148), (128, 176, 208)) if is_lam else ((136, 104, 72), (114, 84, 56))
+                    draw_rotated_ellipse(surface, fill_c, edge_c, hpos, h["rx"], h["ry"], h["angle"])
 
-    # Crisp white chalk trails inside the remaining intact desk
+    if OBSTACLES:
+        a_rect = get_active_desk_rect() if screen_state == "PLAY" else DESK_BASE_RECT
+        odx = DESK_RECT.x - a_rect.x
+        ody = DESK_RECT.y - a_rect.y
+        for ob in OBSTACLES:
+            ob_b = ob["pen"]["body"]
+            if not a_rect.collidepoint(ob_b.position.x, ob_b.position.y):
+                continue
+            ocx, ocy = ob_b.position.x + odx, ob_b.position.y + ody
+            surface.blit(ob["shadow"], ob["shadow"].get_rect(center=(ocx + 5, ocy + 8)))
+            surface.blit(ob["img"], ob["img"].get_rect(center=(ocx, ocy)))
+
+    if survival_effect_active(SURVIVAL_TIER_NIGHT):
+        n_key = (id(desk_img), desk_img.get_size())
+        night = _NIGHT_CACHE.get(n_key)
+        if night is None:
+            if len(_NIGHT_CACHE) > 8:
+                _NIGHT_CACHE.clear()
+            night = pygame.Surface(desk_img.get_size(), pygame.SRCALPHA)
+            night.fill((8, 12, 34, 150))
+            night.blit(desk_img, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+            _NIGHT_CACHE[n_key] = night
+        surface.blit(night, DESK_RECT.topleft)
+
     clip_rect = DESK_RECT.inflate(-10, -10)
     for dot in trails:
         if clip_rect.collidepoint(dot[0], dot[1]):
@@ -3107,6 +3619,17 @@ def draw_pencil_boxes(surface, mouse_pos, picking_player, open_box_player_idx):
         if is_fp:
             needed = (best_of_target // 2) + 1
             hdr_txt = f"{p_name} • Wins: {series_wins[p_idx]}/{needed}"
+        elif game_mode == "survival":
+            if p_idx == 0:
+                owned = len(surv["box"]) - len(surv["traded"])
+                if surv["phase"] == "box":
+                    hdr_txt = f"{p_name} • Draft: pick {surv['draft_left']} more"
+                elif surv["phase"] == "keep":
+                    hdr_txt = f"{p_name} • Keep: pick {surv['keep_left']} more"
+                else:
+                    hdr_txt = f"{p_name} • WAVE {surv['cleared'] + 1} • Pens {len(alive_pens[0])}/{owned}" + (f" (+{len(surv['traded'])} traded)" if surv["traded"] else "")
+            else:
+                hdr_txt = f"{p_name} • WAVE {surv['cleared'] + 1}" + (f" • Box {len(alive_pens[1])}/{surv['cpu_total']}" if surv["cpu_total"] > 1 else "")
         else:
             hdr_txt = f"{p_name} • Pens: {len(alive_pens[p_idx])}/4"
         hdr_s = med_font.render(hdr_txt, True, theme["accent"])
@@ -3128,7 +3651,12 @@ def draw_pencil_boxes(surface, mouse_pos, picking_player, open_box_player_idx):
         surface.blit(lbl_s, (lbl_x, box.y + 10))
 
         for pip_i in range(4):
-            alive = pip_i in alive_pens[p_idx]
+            if game_mode == "survival" and p_idx == 1:
+                if pip_i >= surv["cpu_total"]:
+                    continue
+                alive = pip_i < len(alive_pens[1])
+            else:
+                alive = pip_i in alive_pens[p_idx]
             px = lbl_x + pip_i * 30
             py = box.y + 42
             pip_col = theme["accent"] if alive else (75, 80, 92)
@@ -3176,6 +3704,94 @@ def draw_pencil_boxes(surface, mouse_pos, picking_player, open_box_player_idx):
     return hovered_spec
 
 
+def get_collected_tray_rect():
+    tray_w = 320
+    tray_h = 204
+    tray_x = COLLECTED_BTN_RECT.right - tray_w
+    tray_y = COLLECTED_BTN_RECT.top - tray_h - 6
+    return pygame.Rect(tray_x, tray_y, tray_w, tray_h)
+
+
+def _get_item_spec_by_id(item_id):
+    for sp in ALL_ITEMS:
+        if sp["id"] == item_id:
+            return sp
+    return CORE_PENS[0]
+
+
+def _get_grouped_collected_pens(items):
+    grouped = []
+    index_by_id = {}
+    for item_id in items:
+        if item_id in index_by_id:
+            grouped[index_by_id[item_id]][1] += 1
+        else:
+            index_by_id[item_id] = len(grouped)
+            grouped.append([item_id, 1])
+    return grouped
+
+
+def draw_collected_pens_hud(surface, mouse_pos, tray_open):
+    """Match-only Collected Pens pill + grouped sprite pop-up tray along the bottom bar."""
+    cnt = len(collected_pens)
+    hov = COLLECTED_BTN_RECT.collidepoint(mouse_pos)
+    bg = (54, 68, 92) if (tray_open or hov) else (28, 36, 50)
+    border = (255, 225, 110) if (tray_open or hov) else (120, 165, 215)
+    pygame.draw.rect(surface, bg, COLLECTED_BTN_RECT, border_radius=10)
+    pygame.draw.rect(surface, border, COLLECTED_BTN_RECT, width=2 if not tray_open else 3, border_radius=10)
+    lbl = small_font.render(f"COLLECTED ({cnt})", True, (255, 235, 140) if tray_open else (235, 242, 250))
+    surface.blit(lbl, lbl.get_rect(center=COLLECTED_BTN_RECT.center))
+
+    if not tray_open:
+        return
+
+    tray = get_collected_tray_rect()
+    pygame.draw.rect(surface, (22, 27, 36), tray, border_radius=12)
+    pygame.draw.rect(surface, (255, 225, 110), tray, width=2, border_radius=12)
+
+    close_hint = small_font.render("TAP TO CLOSE", True, (175, 185, 200))
+    close_x = tray.right - close_hint.get_width() - 12
+    hdr_max_w = max(40, close_x - (tray.x + 12) - 8)
+    hdr_txt = _fit_line_to_width(f"COLLECTED ({cnt})", med_font, hdr_max_w)
+    hdr = med_font.render(hdr_txt, True, (255, 225, 110))
+    surface.blit(hdr, (tray.x + 12, tray.y + 9))
+    surface.blit(close_hint, (close_x, tray.y + 12))
+    pygame.draw.line(surface, (75, 88, 108), (tray.x + 12, tray.y + 34), (tray.right - 12, tray.y + 34), 1)
+
+    grouped = _get_grouped_collected_pens(collected_pens)
+    if not grouped:
+        empty_s = small_font.render("No defeated pens collected yet.", True, (175, 185, 200))
+        surface.blit(empty_s, empty_s.get_rect(center=tray.center))
+        return
+
+    shown = grouped[:6]
+    col_w = (tray.width - 30) // 2
+    row_h = 46
+    for idx, (item_id, type_count) in enumerate(shown):
+        col = idx % 2
+        row = idx // 2
+        sx = tray.x + 12 + col * (col_w + 6)
+        sy = tray.y + 42 + row * (row_h + 5)
+        slot = pygame.Rect(sx, sy, col_w, row_h)
+        pygame.draw.rect(surface, (36, 44, 58), slot, border_radius=8)
+        pygame.draw.rect(surface, (95, 115, 145), slot, width=1, border_radius=8)
+
+        spec = _get_item_spec_by_id(item_id)
+        max_sprite_w = col_w - (58 if type_count > 1 else 20)
+        p_surf = render_pen_surface(spec, P2_THEME["primary"], P2_THEME["accent"], scale=0.64, cap_on=True, pencil_on=True)
+        if p_surf.get_width() > max(24, max_sprite_w):
+            sf = max(24, max_sprite_w) / float(p_surf.get_width())
+            p_surf = pygame.transform.smoothscale(p_surf, (max(24, max_sprite_w), max(8, int(p_surf.get_height() * sf))))
+        sprite_center_x = slot.x + 12 + p_surf.get_width() // 2
+        surface.blit(p_surf, p_surf.get_rect(center=(sprite_center_x, slot.centery)))
+
+        if type_count > 1:
+            badge = pygame.Rect(slot.right - 44, slot.y + 11, 36, 24)
+            pygame.draw.rect(surface, (255, 215, 85), badge, border_radius=6)
+            cs = small_font.render(f"x{type_count}", True, (24, 28, 36))
+            surface.blit(cs, cs.get_rect(center=badge.center))
+
+
 def draw_touch_button(surface, rect, text, bg_color, border_color, text_color=(245, 245, 250)):
     pygame.draw.rect(surface, bg_color, rect, border_radius=10)
     pygame.draw.rect(surface, border_color, rect, width=2, border_radius=10)
@@ -3216,18 +3832,62 @@ def finalize_match_records(winner_text):
     is_draw = "Draw" in winner_text
     p1_won = (not is_draw) and winner_text.startswith("Player 1")
 
-    if game_mode == "freeplay":
+    if game_mode == "survival":
+        size_key = str(surv["box_size"])
+        played = max(0, surv["cleared"] - surv["skip_waves"])
+        student_stats["survival_runs"] = student_stats.get("survival_runs", 0) + 1
+        student_stats["survival_waves_total"] = student_stats.get("survival_waves_total", 0) + played
+        best_st = max(int(student_stats.get("longest_streak", 0)), int(surv.get("best_streak", surv.get("streak", 0))))
+        best_pen_st = max(int(student_stats.get("longest_pen_streak", 0)), int(surv.get("best_pen_streak", surv.get("pen_streak", 0))))
+        run_d = surv.get("run", {})
+        student_stats["longest_streak"] = best_st
+        student_stats["longest_pen_streak"] = best_pen_st
+        student_stats["surv_waves"] = max(int(student_stats.get("surv_waves", 0)), int(student_stats.get("survival_waves_total", 0)))
+        student_stats["surv_best_clean"] = max(int(student_stats.get("surv_best_clean", 0)), int(run_d.get("best_clean", 0)), best_st)
+        student_stats["surv_best_ko"] = max(int(student_stats.get("surv_best_ko", 0)), int(run_d.get("best_ko", 0)), best_pen_st)
+        if played > SURV_BEST.get(size_key, 0):
+            SURV_BEST[size_key] = played
+            _save_survival_best(SURV_BEST)
+        skip_note = f" (+{surv['skip_waves']} skipped)" if surv["skip_waves"] else ""
+        tier_lbl = survival_tier(max(1, surv["cleared"]))
+        match_score_line = f"Survival ({surv['box_size']} pens): {played} waves{skip_note}  •  Tier: {tier_lbl}  •  1-Pen Streak: {surv.get('best_pen_streak', 0)}"
+    elif game_mode == "freeplay":
         match_score_line = f"Player 1  {series_wins[0]} – {series_wins[1]}  {p2_lbl}"
     else:
         p1_rem = len(alive_pens[0])
         p2_rem = len(alive_pens[1])
         match_score_line = f"Player 1 ({p1_rem} left)  vs  {p2_lbl} ({p2_rem} left)"
 
-    class_monitor_note = build_class_monitor_remark(p1_won, is_draw)
+    if game_mode == "survival":
+        c = max(0, surv["cleared"] - surv["skip_waves"])
+        if c == 0:
+            class_monitor_note = "Class Monitor: You didn't even clear the first wave. Bold."
+        elif c < 5:
+            class_monitor_note = "Class Monitor: Warm-up's over. Try again before the bell."
+        elif c < 10:
+            class_monitor_note = "Class Monitor: Not bad. The back row noticed."
+        else:
+            class_monitor_note = "Class Monitor: Okay, now the whole class is watching."
+    else:
+        class_monitor_note = build_class_monitor_remark(p1_won, is_draw)
 
-    student_stats["matches_played"] += 1
-    if p1_won:
-        student_stats["matches_won"] += 1
+    if game_mode != "survival":
+        student_stats["matches_played"] += 1
+        if p1_won:
+            student_stats["matches_won"] += 1
+        if p1_won:
+            student_stats["win_streak"] = student_stats.get("win_streak", 0) + 1
+            student_stats["unbeaten_streak"] = student_stats.get("unbeaten_streak", 0) + 1
+        elif is_draw:
+            student_stats["win_streak"] = 0
+            student_stats["unbeaten_streak"] = student_stats.get("unbeaten_streak", 0) + 1
+        else:
+            student_stats["win_streak"] = 0
+            student_stats["unbeaten_streak"] = 0
+        student_stats["best_win_streak"] = max(student_stats.get("best_win_streak", 0), student_stats["win_streak"])
+        student_stats["best_unbeaten_streak"] = max(student_stats.get("best_unbeaten_streak", 0), student_stats["unbeaten_streak"])
+    else:
+        student_stats["surv_runs"] = student_stats.get("surv_runs", 0) + 1
     student_stats["flicks"] += term_stats[0]["flicks"]
     student_stats["contacts"] += term_stats[0]["contacts"]
     student_stats["ring_outs_forced"] += term_stats[0]["ring_outs_forced"]
@@ -3245,6 +3905,8 @@ def finalize_match_records(winner_text):
     pen_rounds_map = student_stats.setdefault("pen_rounds", {})
     pen_flicks_map = student_stats.setdefault("pen_flicks", {})
     pen_kos_map = student_stats.setdefault("pen_kos", {})
+    rival_kos_map = student_stats.setdefault("rival_pen_kos", {})
+    pen_losses_map = student_stats.setdefault("pen_losses", {})
     pen_wins_map = student_stats.setdefault("pen_wins", {})
 
     for pid, r_cnt in pen_round_session.items():
@@ -3253,6 +3915,10 @@ def finalize_match_records(winner_text):
         pen_flicks_map[pid] = pen_flicks_map.get(pid, 0) + f_cnt
     for pid, k_cnt in pen_ko_session.items():
         pen_kos_map[pid] = pen_kos_map.get(pid, 0) + k_cnt
+    for pid, rk_cnt in rival_ko_session.items():
+        rival_kos_map[pid] = rival_kos_map.get(pid, 0) + rk_cnt
+    for pid, l_cnt in pen_loss_session.items():
+        pen_losses_map[pid] = pen_losses_map.get(pid, 0) + l_cnt
     for pid, w_cnt in pen_win_session.items():
         pen_wins_map[pid] = pen_wins_map.get(pid, 0) + w_cnt
 
@@ -3267,13 +3933,17 @@ def draw_term_report_card(surface):
     pygame.draw.rect(surface, (33, 44, 41), card, border_radius=14)
     pygame.draw.rect(surface, (225, 190, 95), card, width=3, border_radius=14)
 
-    title_s = big_font.render("TERM REPORT CARD", True, (255, 225, 110))
+    title_s = big_font.render("SURVIVAL REPORT CARD" if game_mode == "survival" else "TERM REPORT CARD", True, (255, 225, 110))
     surface.blit(title_s, title_s.get_rect(center=(card.centerx - 55, card.y + 28)))
 
     p1_fl = term_stats[0]["flicks"]
     p1_ct = term_stats[0]["contacts"]
     p1_acc = (p1_ct / float(p1_fl)) if p1_fl > 0 else 0.0
-    term_grade = grade_from_ratio(p1_acc if p1_fl > 0 else (0.75 if "Player 1" in (match_winner or "") else 0.40))
+    if game_mode == "survival":
+        played_w = max(0, surv["cleared"] - surv["skip_waves"])
+        term_grade = grade_from_ratio(min(1.0, played_w / 20.0))
+    else:
+        term_grade = grade_from_ratio(p1_acc if p1_fl > 0 else (0.75 if "Player 1" in (match_winner or "") else 0.40))
 
     badge = pygame.Rect(card.right - 122, card.y + 14, 92, 42)
     pygame.draw.rect(surface, (46, 62, 56), badge, border_radius=8)
@@ -3281,7 +3951,7 @@ def draw_term_report_card(surface):
     b_txt = font.render(f"GR {term_grade}", True, (255, 225, 110))
     surface.blit(b_txt, b_txt.get_rect(center=badge.center))
 
-    sc_s = font.render(match_score_line, True, (245, 248, 252))
+    sc_s = font.render(_fit_line_to_width(match_score_line, font, card.width - 150), True, (245, 248, 252))
     surface.blit(sc_s, sc_s.get_rect(center=(card.centerx, card.y + 62)))
 
     win_s = med_font.render(match_winner or "", True, (155, 240, 185))
@@ -3292,7 +3962,7 @@ def draw_term_report_card(surface):
     col_p1_x = card.x + 175
     col_p2_x = card.right - 175
     surface.blit(med_font.render("PLAYER 1", True, P1_THEME["accent"]), med_font.render("PLAYER 1", True, P1_THEME["accent"]).get_rect(center=(col_p1_x, card.y + 130)))
-    surface.blit(med_font.render(p2_lbl.upper(), True, P2_THEME["accent"]), med_font.render(p2_lbl.upper(), True, P2_THEME["accent"]).get_rect(center=(col_p2_x, card.y + 130)))
+    surface.blit(med_font.render("RUN SUMMARY" if game_mode == "survival" else p2_lbl.upper(), True, (255, 225, 110) if game_mode == "survival" else P2_THEME["accent"]), med_font.render("RUN SUMMARY" if game_mode == "survival" else p2_lbl.upper(), True, (255, 225, 110) if game_mode == "survival" else P2_THEME["accent"]).get_rect(center=(col_p2_x, card.y + 130)))
 
     p1_best_str = format_chalks(term_stats[0]["best_flick_px"] / CHALK_UNIT_PX)
     p2_best_str = format_chalks(term_stats[1]["best_flick_px"] / CHALK_UNIT_PX)
@@ -3302,14 +3972,27 @@ def draw_term_report_card(surface):
     p2_fl = term_stats[1]["flicks"]
     p2_acc_str = f"{int(round((term_stats[1]['contacts'] / float(p2_fl)) * 100))}%" if p2_fl > 0 else "—"
 
-    stat_rows = [
-        ("FLICKS", term_stats[0]["flicks"], term_stats[1]["flicks"]),
-        ("CONTACTS (ACC)", f"{term_stats[0]['contacts']} ({p1_acc_str})", f"{term_stats[1]['contacts']} ({p2_acc_str})"),
-        ("RING-OUTS", term_stats[0]["ring_outs_forced"], term_stats[1]["ring_outs_forced"]),
-        ("BEST FLICK", p1_best_str, p2_best_str),
-        ("TOTAL DISTANCE", p1_dist_str, p2_dist_str),
-        ("GEAR FLIPS / SPLITS", f"{term_stats[0]['cap_toggles'] + term_stats[0].get('compass_toggles', 0)} / {term_stats[0].get('chalk_splits', 0)}", f"{term_stats[1]['cap_toggles'] + term_stats[1].get('compass_toggles', 0)} / {term_stats[1].get('chalk_splits', 0)}"),
-    ]
+    if game_mode == "survival":
+        played_w = max(0, surv["cleared"] - surv["skip_waves"])
+        best_st = surv.get("best_streak", surv.get("streak", 0))
+        best_pen_st = surv.get("best_pen_streak", surv.get("pen_streak", 0))
+        stat_rows = [
+            ("WAVES CLEARED", played_w, f"Reached WAVE {surv['cleared']}"),
+            ("UNBEATEN 1-PEN", f"{best_pen_st} waves", f"Clean streak: {best_st} waves"),
+            ("CONTACTS (ACC)", f"{term_stats[0]['contacts']} ({p1_acc_str})", f"Box: {surv['box_size']} pens"),
+            ("RING-OUTS", term_stats[0]["ring_outs_forced"], f"Self-outs: {term_stats[0]['self_ring_outs']}"),
+            ("BEST FLICK", p1_best_str, f"Tier: {survival_tier(max(1, surv['cleared']))}"),
+            ("TOTAL DISTANCE", p1_dist_str, f"Flips/Splits: {term_stats[0]['cap_toggles'] + term_stats[0].get('compass_toggles', 0)}/{term_stats[0].get('chalk_splits', 0)}"),
+        ]
+    else:
+        stat_rows = [
+            ("FLICKS", term_stats[0]["flicks"], term_stats[1]["flicks"]),
+            ("CONTACTS (ACC)", f"{term_stats[0]['contacts']} ({p1_acc_str})", f"{term_stats[1]['contacts']} ({p2_acc_str})"),
+            ("RING-OUTS", term_stats[0]["ring_outs_forced"], term_stats[1]["ring_outs_forced"]),
+            ("BEST FLICK", p1_best_str, p2_best_str),
+            ("TOTAL DISTANCE", p1_dist_str, p2_dist_str),
+            ("GEAR FLIPS / SPLITS", f"{term_stats[0]['cap_toggles'] + term_stats[0].get('compass_toggles', 0)} / {term_stats[0].get('chalk_splits', 0)}", f"{term_stats[1]['cap_toggles'] + term_stats[1].get('compass_toggles', 0)} / {term_stats[1].get('chalk_splits', 0)}"),
+        ]
 
     row_start_y = card.y + 154
     row_step = 35
@@ -3327,15 +4010,48 @@ def draw_term_report_card(surface):
         surface.blit(n1_s, n1_s.get_rect(center=(col_p1_x, ry + 11)))
         surface.blit(n2_s, n2_s.get_rect(center=(col_p2_x, ry + 11)))
 
+    if game_mode == "survival":
+        run = surv.get("run", {})
+        played_w = max(0, surv["cleared"] - surv["skip_waves"])
+        best_clean_val = max(
+            int(run.get("best_clean", 0)),
+            int(surv.get("best_streak", 0)),
+            int(surv.get("streak", 0)),
+            int(student_stats.get("surv_best_clean", 0)),
+            int(student_stats.get("longest_streak", 0)),
+        )
+        best_ko_val = max(
+            int(run.get("best_ko", 0)),
+            int(surv.get("best_pen_streak", 0)),
+            int(surv.get("pen_streak", 0)),
+            int(surv.get("defeated_pens", 0)),
+            int(student_stats.get("surv_best_ko", 0)),
+            int(student_stats.get("longest_pen_streak", 0)),
+        )
+        survival_lines = [
+            (f"WAVES {played_w}   •   REACHED: {survival_tier(surv['cleared'] + 1)}   •   BEST {SURV_BEST.get(str(surv['box_size']), 0)}", (255, 225, 110)),
+            (f"LONGEST CLEAN STREAK {best_clean_val}   •   LONGEST KO STREAK {best_ko_val}", (210, 225, 220)),
+            (f"BOSSES {run.get('bosses', 0)}   •   RESPAWNS {run.get('respawns', 0)}   •   BOOSTERS {run.get('boost_earned', 0)} EARNED / {run.get('boost_used', 0)} USED   •   PENS LOST {run.get('pens_lost', 0)}", (210, 225, 220)),
+        ]
+        for li, (ln, col) in enumerate(survival_lines):
+            ls = small_font.render(_fit_line_to_width(ln, small_font, card.width - 60), True, col)
+            surface.blit(ls, ls.get_rect(center=(card.centerx, row_start_y + 6 * row_step + 14 + li * 28)))
+
     pygame.draw.line(surface, (95, 115, 110), (card.x + 28, card.bottom - 68), (card.right - 28, card.bottom - 68), 2)
 
     cm_s = med_font.render(_fit_line_to_width(class_monitor_note, med_font, card.width - 56), True, (255, 225, 125))
     surface.blit(cm_s, cm_s.get_rect(center=(card.centerx, card.bottom - 48)))
 
-    target_line = (
-        f"Next Target: Land hits on {int(min(90, max(55, (p1_acc * 100) + 10)))}% of flicks without self-ring-outs."
-        if p1_fl > 0 else "Next Target: Flick cleanly toward your opponent's pen to set your term baseline."
-    )
+    easy_p, tough_p = get_matchup_scouting(student_stats)
+    if game_mode == "survival":
+        target_line = f"Next Target: beat your best of {SURV_BEST.get(str(surv['box_size']), 0)} waves with {surv['box_size']} pens."
+    elif easy_p != "—" or tough_p != "—":
+        target_line = f"Scouting: Easy bench vs {easy_p}  •  Struggles vs {tough_p}."
+    else:
+        target_line = (
+            f"Next Target: Land hits on {int(min(90, max(55, (p1_acc * 100) + 10)))}% of flicks without self-ring-outs."
+            if p1_fl > 0 else "Next Target: Flick cleanly toward your opponent's pen to set your term baseline."
+        )
     nt_s = small_font.render(_fit_line_to_width(target_line, small_font, card.width - 56), True, (175, 215, 200))
     surface.blit(nt_s, nt_s.get_rect(center=(card.centerx, card.bottom - 20)))
 
@@ -3363,6 +4079,8 @@ selected_idx = [None, None]
 select_queue = []
 open_box_player = None
 koth_holder = None
+collected_pens = []
+collected_tray_open = False
 
 pens = []
 chalk_pieces = []
@@ -3394,6 +4112,8 @@ active_flick_dist = {0: 0.0, 1: 0.0}
 pen_round_session = {}
 pen_flick_session = {}
 pen_ko_session = {}
+rival_ko_session = {}
+pen_loss_session = {}
 pen_win_session = {}
 
 shot_count_in_round = 0
@@ -3420,7 +4140,6 @@ def trigger_sudden_death_edge_break(surf_spec):
         surf_spec["border_color"],
         _shade_color(surf_spec["desk_color"], -22),
     ]
-    # Spawn wood splinters along the four broken border strips
     for x in range(prev_rect.left + 16, prev_rect.right - 16, 48):
         fx_burst(x, (prev_rect.top + new_rect.top) * 0.5, 3, random.choice(wood_cols), spd=175.0)
         fx_burst(x, (prev_rect.bottom + new_rect.bottom) * 0.5, 3, random.choice(wood_cols), spd=175.0)
@@ -3514,15 +4233,862 @@ def is_cpu_turn():
 
 
 def enter_mode_setup(mode_id):
-    global game_mode, selected_surface_idx, best_of_target, screen_state, sudden_death_stage
+    global game_mode, selected_surface_idx, best_of_target, screen_state, sudden_death_stage, current_mode
     sudden_death_stage = 0
-    game_mode = mode_id
+    current_mode = make_mode(mode_id)
+    game_mode = current_mode.id
     selected_surface_idx = 0
     best_of_target = 3
     screen_state = "SETUP"
+    # First time into Survival setup: show Monitor's Notes (explain only)
+    if mode_id == "survival" and not surv_notes_seen:
+        open_survival_notes(mark_seen=True)
+
+
+# =============== SURVIVAL: LAST MAN STANDING ===============
+SURVIVAL_REVIVE_EVERY = 5
+SURVIVAL_BOOST_PENS = 3
+SURVIVAL_RESPAWN_PENS = 8
+SURVIVAL_TRADE_RETURN_WAVES = 10
+SURVIVAL_SPECIAL_FROM_WAVE = 13
+SURVIVAL_SKIP = {4: (15, 2), 2: (10, 1)}
+BOOSTER_KINDS = ("power", "speed", "position")
+BOOSTER_NAMES = {"power": "POWER RUSH", "speed": "WET DESK", "position": "PROTRACTOR"}
+SURVIVAL_TIERS = [(100, "SUMMER CAMP"), (60, "SUSPENSION"), (45, "NIGHT CLASS"),
+                  (35, "AFTER SCHOOL HOURS"), (20, "EXTRA CLASS"), (1, "CLASS TIME")]
+
+
+def survival_tier(wave):
+    for threshold, name in SURVIVAL_TIERS:
+        if wave >= threshold:
+            return name
+    return SURVIVAL_TIERS[-1][1]
+
+
+def _fresh_surv_run_counters():
+    return {
+        "best_clean": 0,
+        "best_ko": 0,
+        "bosses": 0,
+        "respawns": 0,
+        "boost_earned": 0,
+        "boost_used": 0,
+        "pens_lost": 0,
+    }
+
+
+surv = {
+    "cleared": 0, "box": [], "box_size": 4, "draft_left": 0, "saved_opp": None,
+    "phase": None, "keep_left": 0, "keep": [], "skip_on": False, "skip_waves": 0,
+    "traded": [], "since_trade": 0, "streak": 0, "best_streak": 0,
+    "pen_streak": 0, "best_pen_streak": 0,
+    "defeated_pens": 0,
+    "boosters": [], "armed": [], "protractor_rotated": False,
+    "lost_this_wave": False,
+    "cpu_total": 1, "cpu_first_pending": False, "boss_idx": None,
+    "run": _fresh_surv_run_counters(),
+}
+SURV_BEST = _load_survival_best()
+SURV_RUN_INFO = {}
+
+# Monitor's Notes overlay (explains existing Survival rules — does not change them)
+surv_notes_open = False
+surv_notes_seen = _load_survival_notes_seen()
+SURV_NOTES_BTN_RECT = pygame.Rect(WIDTH // 2 + 6, HEIGHT - 46, 116, 40)
+
+
+def get_play_bottom_rects():
+    if game_mode == "survival":
+        gap = 12
+        btn_w = 116
+        btn_h = 40
+        btn_y = HEIGHT - 46
+        total_w = btn_w * 2 + gap
+        start_x = WIDTH // 2 - total_w // 2
+        menu_r = pygame.Rect(start_x, btn_y, btn_w, btn_h)
+        notes_r = pygame.Rect(start_x + btn_w + gap, btn_y, btn_w, btn_h)
+        return menu_r, notes_r
+    return MENU_BTN_RECT, None
+SURV_NOTES_SETUP_BTN_RECT = pygame.Rect(WIDTH - 168, 20, 140, 44)
+SURV_NOTES_CLOSE_RECT = pygame.Rect(0, 0, 0, 0)  # filled when drawn
+
+
+def open_survival_notes(mark_seen=True):
+    global surv_notes_open, surv_notes_seen
+    surv_notes_open = True
+    if mark_seen and not surv_notes_seen:
+        surv_notes_seen = True
+        _save_survival_notes_seen(True)
+
+
+def close_survival_notes():
+    global surv_notes_open
+    surv_notes_open = False
+
+
+def draw_survival_monitor_notes(surface, mouse_pos):
+    """Chalkboard slip explaining boosters, skip/trade, streaks. Rules unchanged."""
+    global SURV_NOTES_CLOSE_RECT
+    # Dim the desk like a teacher walked in
+    veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    veil.fill((12, 16, 22, 170))
+    surface.blit(veil, (0, 0))
+
+    card = pygame.Rect(WIDTH // 2 - 340, 48, 680, 544)
+    pygame.draw.rect(surface, (34, 52, 42), card, border_radius=10)
+    pygame.draw.rect(surface, (210, 220, 195), card, width=3, border_radius=10)
+    # chalk dust edge
+    pygame.draw.rect(surface, (55, 78, 62), card.inflate(-14, -14), width=1, border_radius=8)
+
+    title = chalk_card_title.render("MONITOR'S NOTES — SURVIVAL", True, (245, 248, 230))
+    surface.blit(title, title.get_rect(center=(card.centerx, card.y + 28)))
+    sub = chalk_rules_sub.render("Same rules as always. Just so nobody claims they weren't told.", True, (180, 200, 170))
+    surface.blit(sub, sub.get_rect(center=(card.centerx, card.y + 54)))
+
+    lines = [
+        ("BOOSTERS (3 DEFEATED PENS)", (255, 225, 110)),
+        (f"Defeat {SURVIVAL_BOOST_PENS} pens to earn a booster.", (230, 235, 220)),
+        ("POWER RUSH — heavier knock on your next flick.", (220, 228, 210)),
+        ("WET DESK — longer glide on your next flick.", (220, 228, 210)),
+        ("PROTRACTOR — arm it, then use ROTATE before you flick.", (220, 228, 210)),
+        ("Tap a held booster to arm it. It spends on that flick only.", (200, 210, 195)),
+        ("", (230, 235, 220)),
+        ("SKIP AHEAD / TRADED PENS", (255, 225, 110)),
+        ("Optional at run start: jump waves by trading pens away.", (230, 235, 220)),
+        ("Traded pens sit out, then return after 10 waves cleared.", (220, 228, 210)),
+        ("", (230, 235, 220)),
+        ("8-PEN RESPAWN & THE BOX", (255, 225, 110)),
+        (f"At {SURVIVAL_RESPAWN_PENS} defeated pens: Instant Respawn if your pen falls.", (230, 235, 220)),
+        ("Fallen pens return every 5 waves. Empty box = run over.", (220, 228, 210)),
+        ("Desk surface and school tier change as waves climb.", (200, 210, 195)),
+    ]
+    y = card.y + 86
+    for text, col in lines:
+        if not text:
+            y += 10
+            continue
+        is_hdr = col == (255, 225, 110)
+        fnt = chalk_rules_hdr if is_hdr else chalk_rules_body
+        surface.blit(fnt.render(text, True, col), (card.x + 36, y))
+        y += 28 if is_hdr else 24
+
+    close_r = pygame.Rect(card.centerx - 90, card.bottom - 54, 180, 40)
+    SURV_NOTES_CLOSE_RECT = close_r
+    hov = close_r.collidepoint(mouse_pos)
+    pygame.draw.rect(surface, (72, 96, 78) if hov else (48, 70, 56), close_r, border_radius=8)
+    pygame.draw.rect(surface, (230, 235, 200), close_r, width=2, border_radius=8)
+    c_s = med_font.render("GOT IT", True, (245, 248, 230))
+    surface.blit(c_s, c_s.get_rect(center=close_r.center))
+
+
+def survival_level_for_wave(wave):
+    if wave <= 3:
+        return "topper"
+    if wave <= 7:
+        return "regular"
+    return "backbencher"
+
+
+SURVIVAL_TIER_NOTES = {12: "HAZARDS ON EVERY DESK", 20: "SOLID OBSTACLES APPEAR", 25: "LIGHTS DIMMED",
+                       30: "CPU ALWAYS FLICKS FIRST", 350: "EVERYTHING AT ONCE - GOOD LUCK"}
+
+
+def survival_prepare_desk(avoid_points):
+    global WORN_HAZARDS
+    stamp_center = (DESK_BASE_RECT.centerx, DESK_BASE_RECT.centery - 6)
+    WORN_HAZARDS = generate_worn_hazards(avoid_center=stamp_center)
+    OBSTACLES.clear()
+    if survival_effect_active(SURVIVAL_TIER_OBSTACLES):
+        generate_survival_obstacles(avoid_points, 3 if survival_effect_active(SURVIVAL_TIER_NIGHT) else 2)
+
+
+BOSS_ITEM_ID = "eraser"
+SURVIVAL_BOSS_FIRST_WAVE = 20
+SURVIVAL_BOSS_EVERY = 5
+
+
+def survival_is_boss_wave(wave):
+    return wave >= SURVIVAL_BOSS_FIRST_WAVE and wave % SURVIVAL_BOSS_EVERY == 0
+
+
+def _item_index(item_id):
+    for i, it in enumerate(ALL_ITEMS):
+        if it["id"] == item_id:
+            return i
+    return None
+
+
+def survival_cpu_pick():
+    boss = surv.get("boss_idx")
+    pool = list(alive_pens[1])
+    if boss is not None and boss in pool and len(pool) > 1:
+        saved = alive_pens[1]
+        alive_pens[1] = [i for i in pool if i != boss]
+        try:
+            return cpu_choose_item()
+        finally:
+            alive_pens[1] = saved
+    return cpu_choose_item()
+
+
+def survival_cpu_box_size(wave):
+    if wave < 10:
+        return 1
+    if wave < 20:
+        return 2
+    if wave < 25:
+        return 3
+    return 4
+
+
+def survival_new_cpu_pen():
+    global opponent_mode
+    wave = surv["cleared"] + 1
+    opponent_mode = survival_level_for_wave(wave)
+    n_core = len(CORE_PENS)
+    size = survival_cpu_box_size(wave)
+    chance = 0.0 if wave < SURVIVAL_SPECIAL_FROM_WAVE else (0.30 if wave < 20 else (0.45 if wave < 30 else 0.60))
+    boss_idx = _item_index(BOSS_ITEM_ID)
+    box = []
+    surv["boss_idx"] = None
+    if survival_is_boss_wave(wave) and boss_idx is not None:
+        box.append(boss_idx)
+        surv["boss_idx"] = boss_idx
+    while len(box) < size:
+        if chance > 0 and random.random() < chance:
+            pool = [i for i in range(n_core, len(ALL_ITEMS)) if i not in box and i != boss_idx]
+            if pool:
+                box.append(random.choice(pool))
+                continue
+        pool = [i for i in range(n_core) if i not in box]
+        if not pool:
+            break
+        box.append(random.choice(pool))
+    alive_pens[1] = box
+    surv["cpu_total"] = len(box)
+    selected_idx[1] = survival_cpu_pick()
+
+
+def _survival_start_keep_phase():
+    global round_banner, open_box_player
+    waves, n_trade = SURVIVAL_SKIP[surv["box_size"]]
+    surv["phase"] = "keep"
+    surv["keep"] = []
+    surv["keep_left"] = surv["box_size"] - n_trade
+    alive_pens[0] = list(surv["box"])
+    open_box_player = None
+    round_banner = f"Skip to WAVE {waves + 1}: single pick of {surv['keep_left']} pen{'s' if surv['keep_left'] != 1 else ''} to KEEP"
+
+
+def begin_survival():
+    global opponent_mode, round_banner, open_box_player
+    if surv["saved_opp"] is None:
+        surv["saved_opp"] = opponent_mode
+    begin_match()
+    n = len(CORE_PENS)
+    size = surv["box_size"]
+    surv.update(
+        cleared=0, streak=0, best_streak=0, pen_streak=0, best_pen_streak=0,
+        defeated_pens=0,
+        boosters=[], armed=[], protractor_rotated=False,
+        traded=[], since_trade=0, lost_this_wave=False,
+        cpu_first_pending=False, skip_waves=0, phase=None, keep_left=0,
+        keep=[], draft_left=0, box=[], run=_fresh_surv_run_counters()
+    )
+    wave_stamp_state["current_wave"] = 1
+    wave_stamp_state["prev_wave"] = None
+    wave_stamp_state["duster_active"] = False
+    wave_stamp_state["duster_progress"] = 0.0
+    wave_stamp_state["duster_dust"] = []
+    alive_pens[0] = list(range(n))
+    open_box_player = None
+    skip_ok = surv["skip_on"] and size in SURVIVAL_SKIP
+    if size >= n:
+        surv["box"] = list(range(n))
+        if skip_ok:
+            _survival_start_keep_phase()
+        else:
+            round_banner = "WAVE 1 - pick your first pen!"
+    else:
+        surv["phase"] = "box"
+        surv["draft_left"] = size
+        round_banner = f"Draft your pens (0/{size})"
+    survival_new_cpu_pen()
+    # Place desk hazards/obstacles for the starting wave (skip applies after keep phase)
+    if surv["phase"] is None:
+        survival_prepare_desk([P1_SPAWN, P2_SPAWN])
+
+
+def survival_draft_pick(item_idx):
+    global open_box_player, round_banner
+    if item_idx not in alive_pens[0]:
+        return
+    alive_pens[0].remove(item_idx)
+    open_box_player = None
+    size = surv["box_size"]
+    if surv["phase"] == "box":
+        surv["box"].append(item_idx)
+        surv["draft_left"] -= 1
+        if surv["draft_left"] <= 0:
+            alive_pens[0] = list(surv["box"])
+            if surv["skip_on"] and size in SURVIVAL_SKIP:
+                _survival_start_keep_phase()
+            else:
+                surv["phase"] = None
+                survival_prepare_desk([P1_SPAWN, P2_SPAWN])
+                round_banner = "WAVE 1 - pick your first pen!"
+        else:
+            round_banner = f"Draft your pens ({len(surv['box'])}/{size})"
+    elif surv["phase"] == "keep":
+        surv["keep"].append(item_idx)
+        surv["keep_left"] -= 1
+        if surv["keep_left"] <= 0:
+            waves, _ = SURVIVAL_SKIP[size]
+            surv["traded"] = [p for p in surv["box"] if p not in surv["keep"]]
+            alive_pens[0] = list(surv["keep"])
+            surv["cleared"] = waves
+            surv["skip_waves"] = waves
+            surv["since_trade"] = 0
+            surv["phase"] = None
+            open_box_player = None
+            survival_new_cpu_pen()
+            trigger_desk_wave_change(waves + 1)
+            survival_prepare_desk([P1_SPAWN, P2_SPAWN])
+            round_banner = f"Skipped to WAVE {waves + 1}! Pick your first pen."
+        else:
+            round_banner = f"Skip ahead: pick {surv['keep_left']} more pen{'s' if surv['keep_left'] != 1 else ''} to KEEP"
+
+
+def survival_grant_booster():
+    missing = [k for k in BOOSTER_KINDS if k not in surv["boosters"]]
+    if not missing:
+        return None
+    kind = random.choice(missing)
+    surv["boosters"].append(kind)
+    run_d = surv.setdefault("run", _fresh_surv_run_counters())
+    run_d["boost_earned"] = int(run_d.get("boost_earned", 0)) + 1
+    student_stats["surv_boosters_earned"] = int(student_stats.get("surv_boosters_earned", 0)) + 1
+    return kind
+
+
+def survival_consume_boosters(kinds):
+    used_n = 0
+    for kind in kinds:
+        if kind in surv["boosters"]:
+            surv["boosters"].remove(kind)
+            used_n += 1
+    if used_n > 0:
+        run_d = surv.setdefault("run", _fresh_surv_run_counters())
+        run_d["boost_used"] = int(run_d.get("boost_used", 0)) + used_n
+        student_stats["surv_boosters_used"] = int(student_stats.get("surv_boosters_used", 0)) + used_n
+    surv["armed"] = []
+    if "position" in kinds:
+        surv["protractor_rotated"] = False
+    fx_floater(" + ".join(BOOSTER_NAMES.get(k, k) for k in kinds) + "!", DESK_BASE_RECT.centerx, DESK_BASE_RECT.top + 30, (255, 210, 74), life=2.7)
+
+
+def survival_booster_click(pos):
+    for kind, rect in SURV_BOOSTER_RECTS.items():
+        if rect.collidepoint(pos):
+            if kind in surv["boosters"]:
+                if kind in surv["armed"]:
+                    if kind == "position" and surv.get("protractor_rotated", False):
+                        fx_floater("PROTRACTOR LOCKED IN!", DESK_BASE_RECT.centerx, DESK_BASE_RECT.top + 30, (255, 195, 110), life=1.8)
+                        return True
+                    surv["armed"].remove(kind)
+                else:
+                    surv["armed"].append(kind)
+                    if kind == "position":
+                        surv["protractor_rotated"] = False
+            return True
+    return False
+
+
+def survival_rotate_pen(pen, others, delta):
+    body = pen["body"]
+    old = body.angle
+    body.angle = old + delta
+    ok = not any(pens_touching(pen, op, padding=1.0) for op in others)
+    if ok:
+        half_l = pen["eff_length"] * 0.45
+        desk = get_active_desk_rect()
+        for end in (half_l, -half_l):
+            pt = body.local_to_world((end, 0))
+            if not desk.collidepoint(pt.x, pt.y):
+                ok = False
+                break
+    if not ok:
+        body.angle = old
+    return ok
+
+
+def _resolve_survival_inner(p1_out, p2_out, p1_pid):
+    global koth_holder, match_winner, round_banner, select_queue, screen_state, turn
+    global selected_surface_idx, open_box_player
+    open_box_player = None
+    player_pen = selected_idx[0]
+    cpu_pen = selected_idx[1]
+    surv["armed"] = []
+    surv["protractor_rotated"] = False
+    notes = []
+    respawned = False
+
+    if p2_out:
+        surv["defeated_pens"] = surv.get("defeated_pens", 0) + 1
+        if surv["defeated_pens"] % SURVIVAL_BOOST_PENS == 0:
+            kind = survival_grant_booster()
+            notes.append(f"BOOSTER EARNED (3 KOs): {BOOSTER_NAMES[kind]}" if kind else "Booster slots full")
+        if cpu_pen in alive_pens[1]:
+            alive_pens[1].remove(cpu_pen)
+        if not p1_out:
+            pen_win_session[p1_pid] = pen_win_session.get(p1_pid, 0) + 1
+
+    run_d = surv.setdefault("run", _fresh_surv_run_counters())
+    if p1_out:
+        surv["lost_this_wave"] = True
+        surv["pen_streak"] = 0
+        run_d["pens_lost"] = int(run_d.get("pens_lost", 0)) + 1
+        student_stats["surv_pens_lost"] = int(student_stats.get("surv_pens_lost", 0)) + 1
+        if surv.get("defeated_pens", 0) >= SURVIVAL_RESPAWN_PENS:
+            respawned = True
+            surv["defeated_pens"] -= SURVIVAL_RESPAWN_PENS
+            run_d["respawns"] = int(run_d.get("respawns", 0)) + 1
+            student_stats["surv_respawns"] = int(student_stats.get("surv_respawns", 0)) + 1
+            notes.append("INSTANT RESPAWN! (8 KOs spent)")
+        elif player_pen in alive_pens[0]:
+            alive_pens[0].remove(player_pen)
+        surv["streak"] = 0
+
+    wave_cleared = p2_out and not alive_pens[1]
+
+    if wave_cleared:
+        if surv.get("boss_idx") is not None:
+            run_d["bosses"] = int(run_d.get("bosses", 0)) + 1
+            student_stats["surv_bosses"] = int(student_stats.get("surv_bosses", 0)) + 1
+        surv["cleared"] += 1
+        if surv["traded"]:
+            surv["since_trade"] += 1
+        if not p1_out:
+            surv["pen_streak"] = surv.get("pen_streak", 0) + 1
+            if surv["pen_streak"] > surv.get("best_pen_streak", 0):
+                surv["best_pen_streak"] = surv["pen_streak"]
+        if not surv["lost_this_wave"]:
+            surv["streak"] += 1
+            if surv["streak"] > surv.get("best_streak", 0):
+                surv["best_streak"] = surv["streak"]
+        run_d["best_clean"] = max(int(run_d.get("best_clean", 0)), int(surv.get("best_streak", 0)), int(surv.get("streak", 0)))
+        run_d["best_ko"] = max(int(run_d.get("best_ko", 0)), int(surv.get("defeated_pens", 0)), int(surv.get("best_pen_streak", 0)))
+
+    if p1_out and p2_out:
+        koth_holder = None
+    else:
+        w_idx = 0 if p2_out else 1
+        w_body = pens[w_idx]["body"]
+        koth_holder = {
+            "player": w_idx,
+            "pos": (w_body.position.x, w_body.position.y),
+            "angle": w_body.angle,
+            "spec": pens[w_idx]["spec"],
+            "cap_on": pens[w_idx]["cap_on"],
+            "pencil_on": pens[w_idx].get("pencil_on", True),
+            "pencil_gone": pens[w_idx].get("pencil_gone", False),
+        }
+
+    cleared = surv["cleared"]
+    played = cleared - surv["skip_waves"]
+    if wave_cleared and survival_tier(cleared + 1) != survival_tier(cleared):
+        tier_name = survival_tier(cleared + 1)
+        notes.append(f"{tier_name} BEGINS!")
+        for threshold, name in SURVIVAL_TIERS:
+            if name == tier_name and threshold in SURVIVAL_TIER_NOTES:
+                notes.append(SURVIVAL_TIER_NOTES[threshold])
+    if not alive_pens[0]:
+        koth_holder = None
+        match_winner = f"Run Over! {played} wave{'s' if played != 1 else ''} cleared"
+        finalize_match_records(match_winner)
+        return
+
+    if p2_out:
+        if wave_cleared:
+            if surv["traded"] and surv["since_trade"] >= SURVIVAL_TRADE_RETURN_WAVES:
+                alive_pens[0] = list(surv["box"])
+                surv["traded"] = []
+                notes.append("TRADED PENS ARE BACK!")
+            elif cleared % SURVIVAL_REVIVE_EVERY == 0:
+                keepers = [p for p in surv["box"] if p not in surv["traded"]]
+                if len(alive_pens[0]) < len(keepers):
+                    alive_pens[0] = keepers
+                    notes.append("FALLEN PENS ARE BACK!")
+            choices = [i for i in range(len(SURFACES)) if i != selected_surface_idx]
+            selected_surface_idx = random.choice(choices)
+            survival_new_cpu_pen()
+            surv["lost_this_wave"] = False
+            trigger_desk_wave_change(cleared + 1)
+            avoid = [P1_SPAWN, P2_SPAWN] + [(p["body"].position.x, p["body"].position.y) for p in pens]
+            if koth_holder is not None:
+                avoid.append(koth_holder["pos"])
+            survival_prepare_desk(avoid)
+            cpu_name = ALL_ITEMS[selected_idx[1]]["name"]
+            special = selected_idx[1] >= len(CORE_PENS)
+            box_n = surv["cpu_total"]
+            brings = f"a box of {box_n}" if box_n > 1 else f"{'the ' if special else 'a '}{cpu_name}"
+            round_banner = f"WAVE {cleared} cleared!  " + "  ".join(notes) + f"  WAVE {cleared + 1}: {get_p2_name()} brings {brings}"
+            popups = list(notes)
+            if special and box_n == 1:
+                popups.append(f"{cpu_name.upper()} INCOMING!")
+            elif box_n > 1:
+                popups.append(f"THEIR BOX: {box_n} ITEMS")
+            if surv.get("boss_idx") is not None:
+                popups.append("BOSS WAVE: " + ALL_ITEMS[surv["boss_idx"]]["name"].upper() + " IS COMING")
+        else:
+            selected_idx[1] = survival_cpu_pick()
+            left = len(alive_pens[1])
+            nm = ALL_ITEMS[selected_idx[1]]["name"]
+            round_banner = f"Pen down! {left} left in their box - next: {nm}"
+            popups = [f"PEN DOWN - {left} LEFT"] + notes
+            if selected_idx[1] == surv.get("boss_idx"):
+                popups.append("BOSS: " + nm.upper() + "!")
+        if koth_holder is not None or respawned:
+            launch_round()
+            if wave_cleared and survival_effect_active(SURVIVAL_TIER_CPU_FIRST):
+                turn = 1
+            for i, txt in enumerate(popups):
+                fx_floater(txt, DESK_BASE_RECT.centerx, DESK_BASE_RECT.centery - 80 + i * 34, (255, 225, 110) if i == 0 else (155, 240, 185), life=3.2)
+            return
+    else:
+        rem = len(alive_pens[0])
+        if respawned:
+            launch_round()
+            fx_floater("INSTANT RESPAWN!", DESK_BASE_RECT.centerx, DESK_BASE_RECT.centery - 50, (255, 225, 110), life=2.8)
+            return
+        round_banner = f"{pens[1]['name']} Won Round! You: {rem} pen{'s' if rem != 1 else ''} left (WAVE {cleared + 1})"
+    select_queue = [0]
+    screen_state = "SELECT"
+    surv["cpu_first_pending"] = bool(wave_cleared and survival_effect_active(SURVIVAL_TIER_CPU_FIRST))
+
+
+def _survival_run_valid(d):
+    try:
+        n_all, n_core = len(ALL_ITEMS), len(CORE_PENS)
+        ints = lambda seq, hi: isinstance(seq, list) and all(isinstance(i, int) and 0 <= i < hi for i in seq)
+        return (
+            isinstance(d, dict)
+            and isinstance(d["cleared"], int) and 0 <= d["cleared"] < 100000
+            and d["box_size"] in (2, 4) and isinstance(d["skip_waves"], int) and 0 <= d["skip_waves"] <= d["cleared"]
+            and ints(d["box"], n_core) and ints(d["alive0"], n_core) and set(d["alive0"]) <= set(d["box"]) and len(d["alive0"]) > 0
+            and ints(d["traded"], n_core) and ints(d["alive1"], n_all) and ints([d["cpu_idx"]], n_all)
+            and d["cpu_idx"] in d["alive1"] and len(d["alive1"]) > 0
+            and isinstance(d["streak"], int) and d["streak"] >= 0 and isinstance(d["since_trade"], int)
+            and isinstance(d.get("defeated_pens", 0), int) and d.get("defeated_pens", 0) >= 0
+            and isinstance(d["boosters"], list) and all(b in BOOSTER_KINDS for b in d["boosters"])
+            and len(set(d["boosters"])) == len(d["boosters"])
+            and ints([d["surface"]], len(SURFACES))
+        )
+    except Exception:
+        return False
+
+
+def survival_save_run():
+    snap = {
+        "cleared": surv["cleared"], "box": list(surv["box"]), "box_size": surv["box_size"], "defeated_pens": surv.get("defeated_pens", 0),
+        "skip_on": bool(surv["skip_on"]), "skip_waves": surv["skip_waves"], "traded": list(surv["traded"]),
+        "since_trade": surv["since_trade"], "streak": surv["streak"],
+        "best_streak": surv.get("best_streak", surv["streak"]),
+        "pen_streak": surv.get("pen_streak", 0),
+        "best_pen_streak": surv.get("best_pen_streak", surv.get("pen_streak", 0)),
+        "boosters": list(surv["boosters"]), "alive0": list(alive_pens[0]), "alive1": list(alive_pens[1]),
+        "cpu_idx": selected_idx[1], "cpu_total": surv["cpu_total"], "boss_idx": surv.get("boss_idx"),
+        "surface": selected_surface_idx, "lost_this_wave": bool(surv["lost_this_wave"]), "run": dict(surv.get("run", _fresh_surv_run_counters())),
+        "cpu_first_pending": bool(surv["cpu_first_pending"]),
+    }
+    data = _read_settings()
+    data["survival_run"] = snap
+    _write_settings(data)
+    SURV_RUN_INFO.clear()
+    SURV_RUN_INFO["wave"] = snap["cleared"] + 1
+
+
+def survival_clear_run():
+    data = _read_settings()
+    if "survival_run" in data:
+        del data["survival_run"]
+        _write_settings(data)
+    SURV_RUN_INFO.clear()
+
+
+def survival_load_run():
+    d = _read_settings().get("survival_run")
+    return d if _survival_run_valid(d) else None
+
+
+def survival_resume_run():
+    global opponent_mode, round_banner, selected_surface_idx, game_mode, screen_state, open_box_player, current_mode
+    d = survival_load_run()
+    if d is None:
+        survival_clear_run()
+        return False
+    current_mode = make_mode("survival")
+    game_mode = current_mode.id
+    if surv["saved_opp"] is None:
+        surv["saved_opp"] = opponent_mode
+    begin_match()
+    surv.update(
+        cleared=d["cleared"], box=list(d["box"]), box_size=d["box_size"], skip_on=d["skip_on"],
+        skip_waves=d["skip_waves"], traded=list(d["traded"]), since_trade=d["since_trade"],
+        streak=d["streak"], best_streak=d.get("best_streak", d["streak"]),
+        pen_streak=d.get("pen_streak", 0), best_pen_streak=d.get("best_pen_streak", d.get("pen_streak", 0)),
+        defeated_pens=d.get("defeated_pens", 0),
+        boosters=list(d["boosters"]), armed=[], protractor_rotated=False, phase=None, keep_left=0, keep=[],
+        draft_left=0, cpu_total=d["cpu_total"], boss_idx=d.get("boss_idx"),
+        lost_this_wave=d["lost_this_wave"], cpu_first_pending=d["cpu_first_pending"], run={**_fresh_surv_run_counters(), **(d.get("run") if isinstance(d.get("run"), dict) else {})},
+    )
+    wave_stamp_state["current_wave"] = d["cleared"] + 1
+    wave_stamp_state["prev_wave"] = None
+    wave_stamp_state["duster_active"] = False
+    wave_stamp_state["duster_progress"] = 0.0
+    wave_stamp_state["duster_dust"] = []
+    alive_pens[0] = list(d["alive0"])
+    alive_pens[1] = list(d["alive1"])
+    selected_idx[1] = d["cpu_idx"]
+    selected_surface_idx = d["surface"]
+    opponent_mode = survival_level_for_wave(d["cleared"] + 1)
+    survival_prepare_desk([P1_SPAWN, P2_SPAWN])
+    open_box_player = None
+    select_queue[:] = [0]
+    screen_state = "SELECT"
+    round_banner = f"Run resumed - WAVE {d['cleared'] + 1}. Pick a pen!"
+    return True
+
+
+def resolve_survival_outcome(p1_out, p2_out, p1_pid):
+    _resolve_survival_inner(p1_out, p2_out, p1_pid)
+    if match_winner is None:
+        survival_save_run()
+    else:
+        survival_clear_run()
+
+
+_saved_run_at_start = _read_settings().get("survival_run")
+if _saved_run_at_start is not None:
+    if _survival_run_valid(_saved_run_at_start):
+        SURV_RUN_INFO["wave"] = _saved_run_at_start["cleared"] + 1
+
+
+# =============== MODE LAYER (owns mode-specific rules & state) ===============
+# Shared PLAY-loop state (pens, physics, turn, out_flags, FX, etc.) stays global.
+# Each mode owns its match rules and any data only that mode needs.
+
+
+class BaseMode:
+    id = "base"
+
+    def uses_special_items(self):
+        return False
+
+    def uses_koth_hold(self):
+        """Winner stays on desk between rounds."""
+        return False
+
+    def uses_tactical_boosts(self):
+        return False
+
+    def is_survival(self):
+        return False
+
+    def begin(self):
+        """Start a fresh match/run for this mode."""
+        begin_match()
+
+    def resolve_outcome(self, p1_out, p2_out, p1_pid):
+        raise NotImplementedError
+
+    def handle_draft_pick(self, item_idx):
+        """Return True if this mode fully handled the pick (e.g. Survival draft)."""
+        return False
+
+    def after_both_picked(self):
+        """Hook after select_queue empties and launch_round is about to run / has run."""
+        pass
+
+    def cpu_pick_item(self):
+        return cpu_choose_item()
+
+
+class FreePlayMode(BaseMode):
+    id = "freeplay"
+
+    def uses_special_items(self):
+        return True
+
+    def resolve_outcome(self, p1_out, p2_out, p1_pid):
+        global match_winner, round_banner, select_queue, screen_state, series_wins
+        p2_lbl = get_p2_name()
+
+        if p1_out and p2_out:
+            round_banner = "Double Ring-Out! Round Draw!"
+            select_queue = [0, 1]
+            screen_state = "SELECT"
+            return
+
+        w_idx = 1 if p1_out else 0
+        if w_idx == 0:
+            pen_win_session[p1_pid] = pen_win_session.get(p1_pid, 0) + 1
+
+        series_wins[w_idx] += 1
+        needed = (best_of_target // 2) + 1
+        w_label = "Player 1" if w_idx == 0 else p2_lbl
+        if series_wins[w_idx] >= needed:
+            match_winner = f"{w_label} Wins Best-of-{best_of_target} ({series_wins[0]}–{series_wins[1]})!"
+            finalize_match_records(match_winner)
+        else:
+            round_banner = f"{pens[w_idx]['name']} Won Round ({series_wins[0]}–{series_wins[1]})"
+            select_queue = [0, 1]
+            screen_state = "SELECT"
+
+
+class ArcadeBoxMode(BaseMode):
+    """Shared elimination-box logic for Knockout and Tactical."""
+
+    def uses_koth_hold(self):
+        return True
+
+    def resolve_outcome(self, p1_out, p2_out, p1_pid):
+        global koth_holder, match_winner, round_banner, select_queue, screen_state, selected_idx
+        p2_lbl = get_p2_name()
+
+        if p1_out and p2_out:
+            for idx in (0, 1):
+                lost_idx = selected_idx[idx]
+                if lost_idx in alive_pens[idx]:
+                    alive_pens[idx].remove(lost_idx)
+
+            koth_holder = None
+            p1_left = len(alive_pens[0])
+            p2_left = len(alive_pens[1])
+
+            if p1_left == 0 and p2_left == 0:
+                match_winner = "Match Draw! Both Players Lost All 4 Pens!"
+            elif p1_left == 0:
+                match_winner = f"{p2_lbl} Wins the Match! (P1 Out of Pens)"
+            elif p2_left == 0:
+                match_winner = f"Player 1 Wins the Match! ({p2_lbl} Out of Pens)"
+            else:
+                round_banner = f"Double KO! Both Pens Eliminated ({p1_left} vs {p2_left} left)"
+                select_queue = [0, 1]
+                screen_state = "SELECT"
+            if match_winner:
+                finalize_match_records(match_winner)
+            return
+
+        w_idx = 1 if p1_out else 0
+        l_idx = 1 - w_idx
+        if w_idx == 0:
+            pen_win_session[p1_pid] = pen_win_session.get(p1_pid, 0) + 1
+
+        lost_pen_idx = selected_idx[l_idx]
+        if lost_pen_idx in alive_pens[l_idx]:
+            alive_pens[l_idx].remove(lost_pen_idx)
+
+        w_body = pens[w_idx]["body"]
+        koth_holder = {
+            "player": w_idx,
+            "pos": (w_body.position.x, w_body.position.y),
+            "angle": w_body.angle,
+            "spec": pens[w_idx]["spec"],
+            "cap_on": pens[w_idx]["cap_on"],
+            "pencil_on": pens[w_idx].get("pencil_on", True),
+            "pencil_gone": pens[w_idx].get("pencil_gone", False),
+        }
+
+        if len(alive_pens[l_idx]) == 0:
+            w_label = "Player 1" if w_idx == 0 else p2_lbl
+            match_winner = f"{w_label} Wins the Match! (All 4 Pens Eliminated)"
+            finalize_match_records(match_winner)
+        else:
+            rem = len(alive_pens[l_idx])
+            l_label = "Player 1" if l_idx == 0 else p2_lbl
+            round_banner = f"{pens[w_idx]['name']} Won Round! ({l_label}: {rem} pen{'s' if rem > 1 else ''} left)"
+            self._after_elimination(l_idx)
+
+    def _after_elimination(self, l_idx):
+        """Knockout vs Tactical differ only in who picks next."""
+        global select_queue, screen_state, selected_idx
+        select_queue = [0, 1]
+        screen_state = "SELECT"
+
+
+class KnockoutMode(ArcadeBoxMode):
+    id = "knockout"
+
+    def _after_elimination(self, l_idx):
+        global select_queue, screen_state, selected_idx
+        if l_idx == 1 and opponent_mode != "2p":
+            selected_idx[1] = cpu_choose_item()
+            launch_round()
+            return
+        select_queue = [l_idx]
+        screen_state = "SELECT"
+
+
+class TacticalMode(ArcadeBoxMode):
+    id = "tactical"
+
+    def uses_tactical_boosts(self):
+        return True
+
+
+class SurvivalMode(BaseMode):
+    id = "survival"
+
+    def uses_koth_hold(self):
+        return True
+
+    def is_survival(self):
+        return True
+
+    def begin(self):
+        begin_survival()
+
+    def resolve_outcome(self, p1_out, p2_out, p1_pid):
+        resolve_survival_outcome(p1_out, p2_out, p1_pid)
+
+    def handle_draft_pick(self, item_idx):
+        if surv["phase"] is not None:
+            survival_draft_pick(item_idx)
+            return True
+        return False
+
+    def after_both_picked(self):
+        global turn
+        if surv["cpu_first_pending"]:
+            turn = 1
+            surv["cpu_first_pending"] = False
+
+    def cpu_pick_item(self):
+        return survival_cpu_pick()
+
+
+def make_mode(mode_id):
+    if mode_id == "freeplay":
+        return FreePlayMode()
+    if mode_id == "knockout":
+        return KnockoutMode()
+    if mode_id == "tactical":
+        return TacticalMode()
+    if mode_id == "survival":
+        return SurvivalMode()
+    return FreePlayMode()
+
+
+current_mode = make_mode("freeplay")
+
+
+def start_new_match():
+    current_mode.begin()
 
 
 def begin_match():
+    OBSTACLES.clear()
     global alive_pens, selected_idx, select_queue, open_box_player, koth_holder
     global series_wins, round_banner, match_winner, match_recorded, match_score_line, class_monitor_note
     global pens, chalk_pieces, chalk_pieces_p2, active_flick_pen, chalk_trails, comic_bubbles
@@ -3535,6 +5101,8 @@ def begin_match():
     select_queue = [0, 1]
     open_box_player = None
     koth_holder = None
+    collected_pens = []
+    collected_tray_open = False
     series_wins = [0, 0]
     round_banner = None
     match_winner = None
@@ -3549,6 +5117,8 @@ def begin_match():
     pen_round_session = {}
     pen_flick_session = {}
     pen_ko_session = {}
+    rival_ko_session = {}
+    pen_loss_session = {}
     pen_win_session = {}
     pens = []
     chalk_pieces = []
@@ -3581,7 +5151,7 @@ def launch_round():
     p1_id = p1_spec["id"]
     pen_round_session[p1_id] = pen_round_session.get(p1_id, 0) + 1
 
-    if game_mode == "knockout" and koth_holder is not None:
+    if current_mode.uses_koth_hold() and koth_holder is not None:
         w_idx = koth_holder["player"]
         loser_spec = p2_spec if w_idx == 0 else p1_spec
         pens = setup_koth_round(w_idx, koth_holder, loser_spec)
@@ -3615,124 +5185,58 @@ def launch_round():
 
 
 def handle_pen_pick(item_idx):
-    global select_queue, open_box_player
+    global select_queue, open_box_player, turn
     if not select_queue:
         return
     picker = select_queue[0]
-    is_fp = (game_mode == "freeplay")
+    is_fp = current_mode.uses_special_items()
     max_items = len(ALL_ITEMS) if is_fp else len(CORE_PENS)
     if item_idx < 0 or item_idx >= max_items:
         return
     if not is_fp and item_idx not in alive_pens[picker]:
         return
 
-    selected_idx[picker] = item_idx
-    select_queue.pop(0)
     open_box_player = None
 
+    if current_mode.handle_draft_pick(item_idx):
+        return
+
+    selected_idx[picker] = item_idx
+    select_queue.pop(0)
+
     if select_queue and select_queue[0] == 1 and opponent_mode != "2p":
-        cpu_idx = cpu_choose_item()
-        selected_idx[1] = cpu_idx
+        selected_idx[1] = current_mode.cpu_pick_item()
         select_queue.pop(0)
 
     if not select_queue:
         launch_round()
+        current_mode.after_both_picked()
 
 
 def resolve_round_outcome():
-    global koth_holder, match_winner, round_banner, select_queue, open_box_player, screen_state, sudden_death_stage
+    global open_box_player, sudden_death_stage, collected_tray_open
     sudden_death_stage = 0
+    collected_tray_open = False
     p1_out, p2_out = out_flags
     open_box_player = None
-    p2_lbl = get_p2_name()
     p1_pid = pens[0]["spec"]["id"]
 
+    p2_pid = pens[1]["spec"]["id"] if len(pens) > 1 and pens[1].get("spec") else None
     if p1_out:
         term_stats[0]["self_ring_outs"] += 1
         term_stats[1]["ring_outs_forced"] += 1
+        if p2_pid and opponent_mode != "2p":
+            pen_loss_session[p2_pid] = pen_loss_session.get(p2_pid, 0) + 1
     if p2_out:
         term_stats[1]["self_ring_outs"] += 1
         term_stats[0]["ring_outs_forced"] += 1
         pen_ko_session[p1_pid] = pen_ko_session.get(p1_pid, 0) + 1
+        if p2_pid:
+            collected_pens.append(p2_pid)
+        if p2_pid and opponent_mode != "2p":
+            rival_ko_session[p2_pid] = rival_ko_session.get(p2_pid, 0) + 1
 
-    if p1_out and p2_out:
-        if game_mode == "freeplay":
-            round_banner = "Double Ring-Out! Round Draw!"
-            select_queue = [0, 1]
-            screen_state = "SELECT"
-        else:
-            for idx in (0, 1):
-                lost_idx = selected_idx[idx]
-                if lost_idx in alive_pens[idx]:
-                    alive_pens[idx].remove(lost_idx)
-
-            koth_holder = None
-            p1_left = len(alive_pens[0])
-            p2_left = len(alive_pens[1])
-
-            if p1_left == 0 and p2_left == 0:
-                match_winner = "Match Draw! Both Players Lost All 4 Pens!"
-            elif p1_left == 0:
-                match_winner = f"{p2_lbl} Wins the Match! (P1 Out of Pens)"
-            elif p2_left == 0:
-                match_winner = f"Player 1 Wins the Match! ({p2_lbl} Out of Pens)"
-            else:
-                round_banner = f"Double KO! Both Pens Eliminated ({p1_left} vs {p2_left} left)"
-                select_queue = [0, 1]
-                screen_state = "SELECT"
-        if match_winner:
-            finalize_match_records(match_winner)
-        return
-
-    w_idx = 1 if p1_out else 0
-    l_idx = 1 - w_idx
-    if w_idx == 0:
-        pen_win_session[p1_pid] = pen_win_session.get(p1_pid, 0) + 1
-
-    if game_mode == "freeplay":
-        series_wins[w_idx] += 1
-        needed = (best_of_target // 2) + 1
-        w_label = "Player 1" if w_idx == 0 else p2_lbl
-        if series_wins[w_idx] >= needed:
-            match_winner = f"{w_label} Wins Best-of-{best_of_target} ({series_wins[0]}–{series_wins[1]})!"
-            finalize_match_records(match_winner)
-        else:
-            round_banner = f"{pens[w_idx]['name']} Won Round ({series_wins[0]}–{series_wins[1]})"
-            select_queue = [0, 1]
-            screen_state = "SELECT"
-    else:
-        lost_pen_idx = selected_idx[l_idx]
-        if lost_pen_idx in alive_pens[l_idx]:
-            alive_pens[l_idx].remove(lost_pen_idx)
-
-        w_body = pens[w_idx]["body"]
-        koth_holder = {
-            "player": w_idx,
-            "pos": (w_body.position.x, w_body.position.y),
-            "angle": w_body.angle,
-            "spec": pens[w_idx]["spec"],
-            "cap_on": pens[w_idx]["cap_on"],
-            "pencil_on": pens[w_idx].get("pencil_on", True),
-            "pencil_gone": pens[w_idx].get("pencil_gone", False),
-        }
-
-        if len(alive_pens[l_idx]) == 0:
-            w_label = "Player 1" if w_idx == 0 else p2_lbl
-            match_winner = f"{w_label} Wins the Match! (All 4 Pens Eliminated)"
-            finalize_match_records(match_winner)
-        else:
-            rem = len(alive_pens[l_idx])
-            l_label = "Player 1" if l_idx == 0 else p2_lbl
-            round_banner = f"{pens[w_idx]['name']} Won Round! ({l_label}: {rem} pen{'s' if rem > 1 else ''} left)"
-            if game_mode == "knockout":
-                if l_idx == 1 and opponent_mode != "2p":
-                    selected_idx[1] = cpu_choose_item()
-                    launch_round()
-                    return
-                select_queue = [l_idx]
-            else:
-                select_queue = [0, 1]
-            screen_state = "SELECT"
+    current_mode.resolve_outcome(p1_out, p2_out, p1_pid)
 
 
 MODE_W, MODE_H = 370, 290
@@ -3745,16 +5249,28 @@ OPP_GAP = 16
 OPP_START_X = (WIDTH - (OPP_W * 4 + OPP_GAP * 3)) // 2 + 52
 OPP_RECTS = [pygame.Rect(OPP_START_X + i * (OPP_W + OPP_GAP), 516, OPP_W, OPP_H) for i in range(4)]
 
+SURVIVAL_RECT = pygame.Rect(MODE_START_X, 450, MODE_W * 3 + MODE_GAP * 2, 56)
+SURV_BOX_RECTS = [pygame.Rect(WIDTH // 2 - 262, 425, 250, 56), pygame.Rect(WIDTH // 2 + 12, 425, 250, 56)]
+SURV_SKIP_RECT = pygame.Rect(WIDTH // 2 - 262, 488, 524, 32)
+SURV_RESUME_RECT = pygame.Rect(SURVIVAL_RECT.right - 258, SURVIVAL_RECT.y + 10, 140, 36)
+SURV_BOOSTER_RECTS = {
+    "power": pygame.Rect(16, 218, 180, 46),
+    "speed": pygame.Rect(16, 270, 180, 46),
+    "position": pygame.Rect(16, 322, 180, 46),
+}
+
 REPORT_SLIP_RECT = pygame.Rect(WIDTH // 2 + 40, 24, 240, 110)
 RULES_BTN_RECT = pygame.Rect(WIDTH - 246, 30, 196, 46)
 HAPTIC_BTN_RECT = pygame.Rect(WIDTH - 246, 86, 196, 40)
 
-REPORT_BACK_RECT = pygame.Rect(WIDTH - 244, 24, 146, 44)
+REPORT_BACK_RECT = pygame.Rect(WIDTH - 244, 24, 148, 44)
+REPORT_PAGE_BTN_RECT = pygame.Rect(776, 36, 196, 42)
+report_page = 0
 RESET_STATS_BTN_RECT = pygame.Rect(WIDTH - 252, 490, 152, 34)
 CONFIRM_WIPE_BTN_RECT = pygame.Rect(WIDTH - 262, 490, 156, 34)
 CANCEL_WIPE_BTN_RECT = pygame.Rect(WIDTH - 426, 490, 150, 34)
 
-RULES_BACK_RECT = pygame.Rect(44, 30, 134, 46)
+RULES_BACK_RECT = pygame.Rect(44, 24, 134, 44)
 TAB_W, TAB_H = 250, 44
 TAB_GAP = 24
 TAB_START_X = (WIDTH - (TAB_W * 3 + TAB_GAP * 2)) // 2
@@ -3775,9 +5291,9 @@ START_BTN_RECT = pygame.Rect(WIDTH // 2 - 175, 525, 350, 64)
 
 def run_game():
     global screen_state, opponent_mode, selected_surface_idx, best_of_target, rules_active_tab
-    global open_box_player, dragging, grab_local, active_flick_pen, falling_timer
+    global open_box_player, dragging, grab_local, active_flick_pen, falling_timer, collected_tray_open
     global chalk_pieces, chalk_pieces_p2, active_boost_player, boost_notice
-    global cpu_think_timer, cpu_planned_shot, pen_touched_this_shot, reset_confirm_armed, rules_selected_item
+    global cpu_think_timer, cpu_planned_shot, pen_touched_this_shot, reset_confirm_armed, rules_selected_item, report_page
     global DESK_RECT, sudden_death_stage
 
     saw_finger_event = False
@@ -3785,10 +5301,18 @@ def run_game():
     running = True
     while running:
         dt_frame = clock.tick(60) / 1000.0
+        frame_steps = max(1, int(round(min(dt_frame, 0.1) * 60.0)))
         if not saw_finger_event:
             mouse_pos = to_virtual_pos(pygame.mouse.get_pos())
 
         update_duster_wipe(dt_frame)
+        if screen_state != "PLAY":
+            collected_tray_open = False
+        update_wave_stamp(dt_frame)
+
+        if screen_state == "MENU" and surv["saved_opp"] is not None:
+            opponent_mode = surv["saved_opp"]
+            surv["saved_opp"] = None
 
         for event in pygame.event.get():
             if event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
@@ -3813,7 +5337,11 @@ def run_game():
                 running = False
 
             elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                if screen_state == "RULES" and rules_selected_item is not None:
+                if collected_tray_open:
+                    collected_tray_open = False
+                elif surv_notes_open:
+                    close_survival_notes()
+                elif screen_state == "RULES" and rules_selected_item is not None:
                     rules_selected_item = None
                 else:
                     reset_confirm_armed = False
@@ -3825,10 +5353,16 @@ def run_game():
             elif wipe_active:
                 continue
 
+            elif surv_notes_open:
+                if is_press:
+                    close_survival_notes()
+                continue
+
             elif screen_state == "MENU":
                 if is_press:
                     if REPORT_SLIP_RECT.collidepoint(ev_pos):
                         reset_confirm_armed = False
+                        report_page = 0
                         screen_state = "STUDENT_REPORT"
                     elif RULES_BTN_RECT.collidepoint(ev_pos):
                         rules_active_tab = 0
@@ -3836,6 +5370,10 @@ def run_game():
                         start_duster_wipe("RULES")
                     elif HAPTIC_BTN_RECT.collidepoint(ev_pos):
                         toggle_haptics()
+                    elif SURV_RUN_INFO and SURV_RESUME_RECT.collidepoint(ev_pos):
+                        survival_resume_run()
+                    elif SURVIVAL_RECT.collidepoint(ev_pos):
+                        enter_mode_setup("survival")
                     else:
                         for i, r in enumerate(OPP_RECTS):
                             if r.collidepoint(ev_pos):
@@ -3847,7 +5385,9 @@ def run_game():
 
             elif screen_state == "STUDENT_REPORT":
                 if is_press:
-                    if REPORT_BACK_RECT.collidepoint(ev_pos):
+                    if REPORT_PAGE_BTN_RECT.collidepoint(ev_pos):
+                        report_page = 1 - report_page
+                    elif pygame.Rect(WIDTH - 64 - 16 - REPORT_BACK_RECT.width, 14 + 23, REPORT_BACK_RECT.width, REPORT_BACK_RECT.height).collidepoint(ev_pos):
                         reset_confirm_armed = False
                         screen_state = "MENU"
                     elif not reset_confirm_armed and RESET_STATS_BTN_RECT.collidepoint(ev_pos):
@@ -3882,7 +5422,10 @@ def run_game():
             elif screen_state == "SETUP":
                 if is_press:
                     if SETUP_BACK_RECT.collidepoint(ev_pos):
+                        close_survival_notes()
                         screen_state = "MENU"
+                    elif game_mode == "survival" and SURV_NOTES_SETUP_BTN_RECT.collidepoint(ev_pos):
+                        open_survival_notes(mark_seen=True)
                     for i, r in enumerate(SURF_RECTS):
                         if r.collidepoint(ev_pos):
                             selected_surface_idx = i
@@ -3890,8 +5433,15 @@ def run_game():
                         for i, r in enumerate(BO_RECTS):
                             if r.collidepoint(ev_pos):
                                 best_of_target = SERIES_OPTIONS[i]
+                    if game_mode == "survival":
+                        for i, r in enumerate(SURV_BOX_RECTS):
+                            if r.collidepoint(ev_pos):
+                                surv["box_size"] = (2, 4)[i]
+                        if SURV_SKIP_RECT.collidepoint(ev_pos):
+                            surv["skip_on"] = not surv["skip_on"]
                     if START_BTN_RECT.collidepoint(ev_pos):
-                        begin_match()
+                        close_survival_notes()
+                        start_new_match()
 
             elif screen_state == "SELECT":
                 picker = select_queue[0]
@@ -3902,13 +5452,17 @@ def run_game():
                 if is_press:
                     if MENU_BTN_RECT.collidepoint(ev_pos):
                         screen_state = "MENU"
-                    elif get_box_rect(picker).collidepoint(ev_pos):
-                        open_box_player = None if open_box_player == picker else picker
                     elif open_box_player == picker:
+                        picked_slot = False
                         for item_i in range(max_items):
                             if get_dropdown_slot_rect(picker, item_i, is_fp).collidepoint(ev_pos):
+                                picked_slot = True
                                 handle_pen_pick(item_i)
                                 break
+                        if not picked_slot and get_box_rect(picker).collidepoint(ev_pos):
+                            open_box_player = None
+                    elif get_box_rect(picker).collidepoint(ev_pos):
+                        open_box_player = picker
 
             elif screen_state == "PLAY":
                 all_active = get_all_active_pens()
@@ -3923,14 +5477,21 @@ def run_game():
                 if is_press:
                     if match_winner is not None:
                         if REPLAY_BTN_RECT.collidepoint(ev_pos):
-                            begin_match()
+                            start_new_match()
                         elif END_MENU_BTN_RECT.collidepoint(ev_pos):
                             sudden_death_stage = 0
                             screen_state = "MENU"
-                    elif MENU_BTN_RECT.collidepoint(ev_pos):
+                    elif COLLECTED_BTN_RECT.collidepoint(ev_pos):
+                        collected_tray_open = not collected_tray_open
+                    elif collected_tray_open:
+                        if not get_collected_tray_rect().collidepoint(ev_pos):
+                            collected_tray_open = False
+                    elif get_play_bottom_rects()[0].collidepoint(ev_pos):
                         sudden_death_stage = 0
                         screen_state = "MENU"
                         dragging = False
+                    elif get_play_bottom_rects()[1] is not None and get_play_bottom_rects()[1].collidepoint(ev_pos):
+                        open_survival_notes(mark_seen=True)
                     elif can_human_act:
                         turn_pieces = get_player_active_pens(turn)
                         cur_pen = active_flick_pen if active_flick_pen in turn_pieces else (turn_pieces[0] if turn_pieces else None)
@@ -3959,6 +5520,19 @@ def run_game():
                             blocked = any(try_safe_rotate_pen(cur_pen, op, delta) is False for op in other_pool)
                             if blocked:
                                 cur_pen["body"].angle -= delta
+                        elif game_mode == "survival" and survival_booster_click(ev_pos):
+                            pass
+                        elif (
+                            cur_pen is not None
+                            and game_mode == "survival"
+                            and "position" in surv["armed"]
+                            and (ROT_LEFT_RECT.collidepoint(ev_pos) or ROT_RIGHT_RECT.collidepoint(ev_pos))
+                        ):
+                            rot_delta = -math.radians(8) if ROT_LEFT_RECT.collidepoint(ev_pos) else math.radians(8)
+                            rot_blockers = list(get_player_active_pens(1 - turn)) + [o["pen"] for o in active_obstacles()]
+                            if survival_rotate_pen(cur_pen, rot_blockers, rot_delta):
+                                surv["protractor_rotated"] = True
+                                fx_burst(cur_pen["body"].position.x, cur_pen["body"].position.y, 5, (255, 225, 110), spd=110.0)
                         else:
                             picked_own = None
                             for tp in turn_pieces:
@@ -4004,12 +5578,16 @@ def run_game():
             screen.blit(FLOOR_BG_SURF, (0, 0))
             draw_touch_button(screen, SETUP_BACK_RECT, "< MENU", CARD_BG, (95, 105, 125))
 
-            m_title = next(m["title"] for m in MODES if m["id"] == game_mode)
-            opp_title = next(o["label"] for o in OPPONENT_OPTIONS if o["id"] == opponent_mode)
-            hdr = title_font.render(f"{m_title} ({opp_title})", True, (245, 245, 250))
+            if game_mode == "survival":
+                hdr_str = "SURVIVAL: LAST MAN STANDING"
+            else:
+                m_title = next(m["title"] for m in MODES if m["id"] == game_mode)
+                opp_title = next(o["label"] for o in OPPONENT_OPTIONS if o["id"] == opponent_mode)
+                hdr_str = f"{m_title} ({opp_title})"
+            hdr = title_font.render(hdr_str, True, (245, 245, 250))
             screen.blit(hdr, hdr.get_rect(center=(WIDTH // 2, 52)))
 
-            s_lbl = font.render("1. Tap Desk Surface (Locked for entire match)", True, (200, 210, 225))
+            s_lbl = font.render("1. Tap Starting Desk (it changes every wave)" if game_mode == "survival" else "1. Tap Desk Surface (Locked for entire match)", True, (200, 210, 225))
             screen.blit(s_lbl, s_lbl.get_rect(center=(WIDTH // 2, 122)))
 
             for i, surf in enumerate(SURFACES):
@@ -4049,9 +5627,35 @@ def run_game():
                     txt = med_font.render(f"Best of {bo_val}", True, (255, 255, 255))
                     screen.blit(txt, txt.get_rect(center=r.center))
 
+            if game_mode == "survival":
+                b_lbl = font.render(f"2. Tap Pencil Box Size   (best run: {SURV_BEST[str(surv['box_size'])]} waves)", True, (200, 210, 225))
+                screen.blit(b_lbl, b_lbl.get_rect(center=(WIDTH // 2, 392)))
+                for i, (n_pens, tag) in enumerate(((2, "Hardcore"), (4, "Standard"))):
+                    r = SURV_BOX_RECTS[i]
+                    is_sel = (surv["box_size"] == n_pens)
+                    hov = r.collidepoint(mouse_pos)
+                    pygame.draw.rect(screen, (55, 145, 230) if is_sel else (CARD_HOVER if hov else CARD_BG), r, border_radius=10)
+                    pygame.draw.rect(screen, (255, 235, 110) if is_sel else (80, 86, 102), r, width=3 if is_sel else 2, border_radius=10)
+                    txt = med_font.render(f"{n_pens} PENS  •  {tag}", True, (255, 255, 255))
+                    screen.blit(txt, txt.get_rect(center=r.center))
+                sk_waves, sk_trade = SURVIVAL_SKIP[surv["box_size"]]
+                sk_on = surv["skip_on"]
+                pygame.draw.rect(screen, (55, 145, 230) if sk_on else (CARD_HOVER if SURV_SKIP_RECT.collidepoint(mouse_pos) else CARD_BG), SURV_SKIP_RECT, border_radius=10)
+                pygame.draw.rect(screen, (255, 235, 110) if sk_on else (80, 86, 102), SURV_SKIP_RECT, width=3 if sk_on else 2, border_radius=10)
+                sk_txt = small_font.render(
+                    f"SKIP AHEAD: {'ON' if sk_on else 'OFF'}  •  WAVE {sk_waves + 1} start, trade {sk_trade} pen{'s' if sk_trade > 1 else ''} (back in 10 waves)",
+                    True, (255, 255, 255)
+                )
+                screen.blit(sk_txt, sk_txt.get_rect(center=SURV_SKIP_RECT.center))
+                draw_touch_button(screen, SURV_NOTES_SETUP_BTN_RECT, "NOTES", (48, 70, 56), (210, 220, 195))
+
+            if game_mode == "survival" and SURV_RUN_INFO:
+                warn = small_font.render(f"Starting a new run replaces your saved run (WAVE {SURV_RUN_INFO['wave']}).", True, (255, 175, 120))
+                screen.blit(warn, warn.get_rect(center=(WIDTH // 2, HEIGHT - 22)))
+
             s_hov = START_BTN_RECT.collidepoint(mouse_pos)
             pygame.draw.rect(screen, (60, 185, 120) if s_hov else (46, 155, 98), START_BTN_RECT, border_radius=14)
-            st_txt = big_font.render("START MATCH", True, (255, 255, 255))
+            st_txt = big_font.render("START RUN" if game_mode == "survival" else "START MATCH", True, (255, 255, 255))
             screen.blit(st_txt, st_txt.get_rect(center=START_BTN_RECT.center))
 
         elif screen_state == "SELECT":
@@ -4064,7 +5668,7 @@ def run_game():
             active_theme = P1_THEME if picker == 0 else P2_THEME
             p_label = "Player 1" if picker == 0 else get_p2_name()
 
-            if game_mode == "knockout" and koth_holder is not None:
+            if game_mode in ("knockout", "survival") and koth_holder is not None:
                 champ_theme = P1_THEME if koth_holder["player"] == 0 else P2_THEME
                 champ_surf = render_pen_surface(
                     koth_holder["spec"],
@@ -4085,7 +5689,7 @@ def run_game():
                 pygame.draw.rect(screen, active_theme["primary"], prompt_box, width=3, border_radius=14)
 
                 if round_banner:
-                    rb_s = small_font.render(round_banner, True, (255, 225, 100))
+                    rb_s = small_font.render(_fit_line_to_width(round_banner, small_font, prompt_box.width - 24), True, (255, 225, 100))
                     screen.blit(rb_s, rb_s.get_rect(center=(prompt_box.centerx, prompt_box.y + 22)))
 
                 action_str = f"{p_label}: Tap your PENCIL BOX to open it!"
@@ -4107,9 +5711,10 @@ def run_game():
                 all_active_before = get_all_active_pens()
                 was_moving = not pens_stopped(all_active_before)
 
-                clamped_dt = min(dt_frame, 1.0 / 24.0)
-                sub_dt = clamped_dt / PHYSICS_SUBSTEPS
-                for _ in range(PHYSICS_SUBSTEPS):
+                clamped_dt = min(dt_frame, 1.0 / 15.0)
+                n_sub = max(PHYSICS_SUBSTEPS, int(math.ceil(clamped_dt * 60.0 * PHYSICS_SUBSTEPS - 0.01)))
+                sub_dt = clamped_dt / n_sub
+                for _ in range(n_sub):
                     p1_pool = chalk_pieces if chalk_pieces else [pens[0]]
                     p2_pool = chalk_pieces_p2 if chalk_pieces_p2 else [pens[1]]
 
@@ -4187,7 +5792,7 @@ def run_game():
                                             pa["chalk_split_done"] = True
                                             px_a, py_a = pa["body"].position.x, pa["body"].position.y
                                             fx_burst(px_a, py_a, 18, (255, 250, 240), spd=240.0)
-                                            fx_floater("SNAP! 2 pieces", px_a, py_a - 36, (255, 250, 240))
+                                            fx_floater("SNAP! 2 pieces", px_a, py_a - 36, (255, 250, 240), life=2.6)
                                             fx_state["shake"] = max(fx_state["shake"], 7.0)
                                             trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0, kind="crack")
                                             h1, h2 = spawn_chalk_split_halves(pa)
@@ -4213,7 +5818,7 @@ def run_game():
                                             pb["chalk_split_done"] = True
                                             px_b, py_b = pb["body"].position.x, pb["body"].position.y
                                             fx_burst(px_b, py_b, 18, (255, 250, 240), spd=240.0)
-                                            fx_floater("SNAP! 2 pieces", px_b, py_b - 36, (255, 250, 240))
+                                            fx_floater("SNAP! 2 pieces", px_b, py_b - 36, (255, 250, 240), life=2.6)
                                             fx_state["shake"] = max(fx_state["shake"], 7.0)
                                             trigger_haptic(HAPTIC_CHALK_SPLIT_MS, event_scale=1.0, kind="crack")
                                             h1, h2 = spawn_chalk_split_halves(pb)
@@ -4301,21 +5906,23 @@ def run_game():
                             falling_timer = FALL_ANIM_FRAMES
 
                 if falling_timer > 0:
-                    falling_timer -= 1
+                    falling_timer = max(0, falling_timer - frame_steps)
                     if falling_timer == 0:
                         resolve_round_outcome()
 
                 elif was_moving and pens_stopped(get_all_active_pens()):
+                    for _gp in get_all_active_pens():
+                        _gp["glide_boost"] = False
+                        _gp["boost_fx"] = None
                     if game_mode == "tactical" and shot_count_in_round >= 2 and not pen_touched_this_shot:
                         active_boost_player = turn
                         b_spec = pens[turn]["spec"]
                         b_label = "Player 1" if turn == 0 else get_p2_name()
                         boost_notice = f"NO CONTACT! {b_label} gets {b_spec['boost_desc']}"
-                        fx_floater(f"WHIFF! {b_label} BOOSTED", WIDTH // 2, get_active_desk_rect().top + 38, (255, 210, 74))
+                        fx_floater(f"WHIFF! {b_label} BOOSTED", WIDTH // 2, get_active_desk_rect().top + 38, (255, 210, 74), life=2.6)
 
                     if shot_count_in_round >= SUDDEN_DEATH_START_SHOTS and (shot_count_in_round - SUDDEN_DEATH_START_SHOTS) % 2 == 0:
                         trigger_sudden_death_edge_break(surf_spec)
-                        # Immediately check if any active pen is now stranded over the broken edge
                         sd_out_p1 = False
                         sd_out_p2 = False
                         if chalk_pieces:
@@ -4388,7 +5995,7 @@ def run_game():
                             term_stats[1]["cap_toggles"] += 1
                         cpu_planned_shot = (c_pen, g_pt, p_vec)
                     else:
-                        cpu_think_timer -= 1
+                        cpu_think_timer = max(0, cpu_think_timer - frame_steps)
                         if cpu_think_timer == 0 and cpu_planned_shot is not None:
                             c_pen, g_pt, p_vec = cpu_planned_shot
                             cpu_planned_shot = None
@@ -4451,6 +6058,15 @@ def run_game():
                     if is_falling_piece and falling_timer > 0:
                         progress = 1.0 - (falling_timer / float(FALL_ANIM_FRAMES))
                         f_scale = max(0.55, 1.0 - progress * 0.45)
+                    if p.get("boost_fx") and p["body"].velocity.length > 30 and f_scale >= 0.99:
+                        aura_pulse = math.sin(pygame.time.get_ticks() / 90.0) * 3.0
+                        for ai, akind in enumerate(p["boost_fx"]):
+                            pygame.draw.circle(
+                                screen, BOOST_FX_COLORS[akind],
+                                (int(p["body"].position.x), int(p["body"].position.y)),
+                                int(p["eff_length"] * 0.5 + ai * 5 + aura_pulse), width=3,
+                            )
+                        fx_boost_trail(p)
                     draw_pen(
                         screen,
                         p,
@@ -4498,7 +6114,7 @@ def run_game():
                     pygame.draw.circle(screen, (255, 120, 120), (int(anchor_world.x), int(anchor_world.y)), 8)
 
                 if falling_timer == 0:
-                    draw_touch_button(screen, MENU_BTN_RECT, "MENU", CARD_BG, (95, 105, 125))
+                    draw_touch_button(screen, get_play_bottom_rects()[0], "MENU", CARD_BG, (95, 105, 125))
                     active_pen = active_flick_pen if active_flick_pen is not None else pens[turn]
 
                     if sudden_death_stage > 0:
@@ -4537,6 +6153,50 @@ def run_game():
                         b_surf = med_font.render(_fit_line_to_width(boost_notice, med_font, WIDTH - 80), True, (255, 225, 85))
                         screen.blit(b_surf, b_surf.get_rect(center=(WIDTH // 2, 124)))
 
+                if game_mode == "survival":
+                    owned_n = len(surv["box"]) - len(surv["traded"])
+                    hud_txt = f"WAVE {surv['cleared'] + 1}  •  vs {get_p2_name()}  •  Pens {len(alive_pens[0])}/{owned_n}" + (f" (+{len(surv['traded'])} traded)" if surv["traded"] else "")
+                    hud_s = small_font.render(hud_txt, True, (255, 225, 110))
+                    hud_bg = hud_s.get_rect(midleft=(36, HEIGHT - 26)).inflate(24, 10)
+                    pygame.draw.rect(screen, (26, 32, 44), hud_bg, border_radius=10)
+                    pygame.draw.rect(screen, (255, 225, 110), hud_bg, width=2, border_radius=10)
+                    screen.blit(hud_s, hud_s.get_rect(center=hud_bg.center))
+
+                    act_now = (not is_cpu_turn()) and falling_timer == 0 and pens_stopped(get_all_active_pens()) and not dragging
+                    def_n = surv.get("defeated_pens", 0)
+                    to_boost = SURVIVAL_BOOST_PENS - (def_n % SURVIVAL_BOOST_PENS)
+                    panel_lines = [
+                        (survival_tier(surv["cleared"] + 1) if surv["cleared"] + 1 >= SURVIVAL_TIERS[-2][0] else "BOOSTERS", (255, 225, 110)),
+                        (f"Defeated: {def_n} pen{'s' if def_n != 1 else ''}", (240, 244, 250)),
+                        (f"Booster in {to_boost} KO{'s' if to_boost != 1 else ''}", (190, 200, 215)),
+                        ("Respawn READY" if def_n >= SURVIVAL_RESPAWN_PENS else f"Respawn at {SURVIVAL_RESPAWN_PENS} KOs", (155, 240, 185) if def_n >= SURVIVAL_RESPAWN_PENS else (190, 200, 215)),
+                    ]
+                    for li, (txt, col) in enumerate(panel_lines):
+                        surface_txt = small_font.render(_fit_line_to_width(txt, small_font, 190), True, col)
+                        screen.blit(surface_txt, (20, 128 + li * 21))
+                    for kind, rect in SURV_BOOSTER_RECTS.items():
+                        held = kind in surv["boosters"]
+                        armed = (kind in surv["armed"])
+                        locked_rot = (kind == "position" and armed and surv.get("protractor_rotated", False))
+                        bg = (88, 72, 30) if armed else ((46, 54, 70) if held else (30, 34, 44))
+                        border = (255, 225, 110) if (held and act_now) or armed else ((120, 128, 145) if held else (60, 66, 80))
+                        pygame.draw.rect(screen, bg, rect, border_radius=10)
+                        pygame.draw.rect(screen, border, rect, width=3 if armed else 2, border_radius=10)
+                        suffix = " LOCKED" if locked_rot else (" ON" if armed else ("" if held else " (empty)"))
+                        label = BOOSTER_NAMES[kind] + suffix
+                        lbl_col = (255, 245, 200) if armed else ((240, 244, 250) if held else (110, 118, 132))
+                        l_s = small_font.render(label, True, lbl_col)
+                        screen.blit(l_s, l_s.get_rect(center=rect.center))
+                    if "position" in surv["armed"] and act_now:
+                        draw_touch_button(screen, ROT_LEFT_RECT, "< ROTATE", (72, 62, 34), (255, 220, 90), (255, 235, 140))
+                        draw_touch_button(screen, ROT_RIGHT_RECT, "ROTATE >", (72, 62, 34), (255, 220, 90), (255, 235, 140))
+                    draw_touch_button(screen, get_play_bottom_rects()[1], "NOTES", (48, 70, 56), (210, 220, 195))
+
+                draw_collected_pens_hud(screen, mouse_pos, collected_tray_open)
+
+        if surv_notes_open:
+            draw_survival_monitor_notes(screen, mouse_pos)
+
         draw_duster_overlay(screen)
 
         disp = pygame.display.get_surface()
@@ -4551,8 +6211,8 @@ def run_game():
 
 
 def main():
-    print("PENFIGHT haptic build v12 (haptics toggle) starting")
-    _init_haptic()  # must happen on the main thread (see note in _haptic_run_test)
+    print("PENFIGHT build v21 (monitor notes overlay + mode layer) starting")
+    _init_haptic()
     if HAPTIC_TEST:
         import threading
         threading.Thread(target=_haptic_run_test, daemon=True).start()
