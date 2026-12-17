@@ -13,7 +13,7 @@ except Exception:
 pygame.init()
 WIDTH, HEIGHT = 1280, 640
 
-ONLINE_DEFAULT_URL = "ws://127.0.0.1:8765"
+ONLINE_DEFAULT_URL = wss://penfight-relay-2.onrender.com
 ONLINE_LOBBY_BACK_RECT = pygame.Rect(24, 20, 130, 44)
 ONLINE_CREATE_RECT = pygame.Rect(WIDTH // 2 - 260, 225, 240, 62)
 ONLINE_JOIN_RECT = pygame.Rect(WIDTH // 2 + 20, 225, 240, 62)
