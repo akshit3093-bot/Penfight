@@ -1896,8 +1896,8 @@ def get_all_active_pens():
 
 # ---------- survival tier effects: hazards everywhere, solid obstacles, night ----------
 SURVIVAL_TIER_HAZARDS = 12
-SURVIVAL_TIER_OBSTACLES = 20
-SURVIVAL_TIER_NIGHT = 25
+SURVIVAL_TIER_OBSTACLES = 18
+SURVIVAL_TIER_NIGHT = 24
 SURVIVAL_TIER_CPU_FIRST = 30
 OBSTACLES = []
 OBSTACLE_KINDS = {"eraser": (84, 36), "case": (124, 44), "book": (96, 62)}
@@ -4254,8 +4254,8 @@ SURVIVAL_SPECIAL_FROM_WAVE = 13
 SURVIVAL_SKIP = {4: (15, 2), 2: (10, 1)}
 BOOSTER_KINDS = ("power", "speed", "position")
 BOOSTER_NAMES = {"power": "POWER RUSH", "speed": "WET DESK", "position": "PROTRACTOR"}
-SURVIVAL_TIERS = [(100, "SUMMER CAMP"), (60, "SUSPENSION"), (45, "NIGHT CLASS"),
-                  (35, "AFTER SCHOOL HOURS"), (20, "EXTRA CLASS"), (1, "CLASS TIME")]
+SURVIVAL_TIERS = [(36, "SUMMER CAMP"), (30, "SUSPENSION"), (24, "NIGHT CLASS"),
+                  (18, "AFTER SCHOOL HOURS"), (12, "EXTRA CLASS"), (1, "CLASS TIME")]
 
 
 def survival_tier(wave):
@@ -4389,8 +4389,8 @@ def survival_level_for_wave(wave):
     return "backbencher"
 
 
-SURVIVAL_TIER_NOTES = {12: "HAZARDS ON EVERY DESK", 20: "SOLID OBSTACLES APPEAR", 25: "LIGHTS DIMMED",
-                       30: "CPU ALWAYS FLICKS FIRST", 350: "EVERYTHING AT ONCE - GOOD LUCK"}
+SURVIVAL_TIER_NOTES = {12: "HAZARDS ON EVERY DESK", 18: "SOLID OBSTACLES APPEAR", 24: "LIGHTS DIMMED",
+                       30: "CPU ALWAYS FLICKS FIRST", 36: "EVERYTHING AT ONCE - GOOD LUCK"}
 
 
 def survival_prepare_desk(avoid_points):
