@@ -3,10 +3,11 @@ title = Pen Fight
 package.name = penfight
 package.domain = org.snapster
 source.dir = .
-source.include_exts = py
+source.include_exts = py,json
+source.include_patterns = main.py,net.py
 version = 1.0
 requirements = python3==3.10.12,hostpython3==3.10.12,pygame,pyjnius,six
-android.permissions = VIBRATE
+android.permissions = VIBRATE,INTERNET
 orientation = landscape
 fullscreen = 1
 android.api = 36
