@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,json
 source.include_patterns = main.py,net.py
 version = 1.0
-requirements = python3==3.10.12,hostpython3==3.10.12,pygame,pyjnius,six
+requirements = python3==3.10.12,hostpython3==3.10.12,pygame,pyjnius,six,websockets
 android.permissions = VIBRATE,INTERNET
 orientation = landscape
 fullscreen = 1
