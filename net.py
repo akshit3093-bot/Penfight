@@ -1,8 +1,22 @@
 import asyncio
 import json
 import queue
+import ssl
 import threading
 import websockets
+
+
+def _make_ssl_context(url):
+    if not str(url).startswith("wss://"):
+        return None
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx
 
 
 class NetClient:
@@ -75,8 +89,15 @@ class NetClient:
         asyncio.run(self._ws_loop())
 
     async def _ws_loop(self):
+        ssl_ctx = _make_ssl_context(self.url)
         try:
-            async with websockets.connect(self.url) as ws:
+            async with websockets.connect(
+                self.url,
+                ssl=ssl_ctx,
+                open_timeout=60,
+                ping_interval=20,
+                ping_timeout=20,
+            ) as ws:
                 self.connected = True
                 self.in_queue.put({"type": "connected"})
 
@@ -90,7 +111,7 @@ class NetClient:
                 for task in pending:
                     task.cancel()
         except Exception as exc:
-            self.in_queue.put({"type": "error", "message": str(exc)})
+            self.in_queue.put({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         finally:
             self.connected = False
             self.in_queue.put({"type": "disconnected"})
