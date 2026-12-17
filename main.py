@@ -12,7 +12,8 @@ except Exception:
 
 pygame.init()
 WIDTH, HEIGHT = 1280, 640
-ONLINE_DEFAULT_URL = "wss://penfight-relay-2.onrender.com"
+
+ONLINE_DEFAULT_URL = "ws://127.0.0.1:8765"
 ONLINE_LOBBY_BACK_RECT = pygame.Rect(24, 20, 130, 44)
 ONLINE_CREATE_RECT = pygame.Rect(WIDTH // 2 - 260, 225, 240, 62)
 ONLINE_JOIN_RECT = pygame.Rect(WIDTH // 2 + 20, 225, 240, 62)
@@ -5318,6 +5319,33 @@ def handle_pen_pick(item_idx):
         current_mode.after_both_picked()
 
 
+
+def _pack_pen_sync_state(pen):
+    if not pen or "body" not in pen:
+        return None
+    b = pen["body"]
+    return [
+        round(float(b.position.x), 2),
+        round(float(b.position.y), 2),
+        round(float(b.angle), 4),
+        round(float(b.velocity.x), 2),
+        round(float(b.velocity.y), 2),
+        round(float(b.angular_velocity), 4),
+    ]
+
+
+def _apply_pen_sync_state(pen, state):
+    if not pen or "body" not in pen or not isinstance(state, (list, tuple)) or len(state) < 6:
+        return
+    b = pen["body"]
+    b.position.x = float(state[0])
+    b.position.y = float(state[1])
+    b.angle = float(state[2])
+    b.velocity.x = float(state[3])
+    b.velocity.y = float(state[4])
+    b.angular_velocity = float(state[5])
+
+
 def resolve_round_outcome():
     global open_box_player, sudden_death_stage, collected_tray_open
     sudden_death_stage = 0
@@ -5468,6 +5496,16 @@ def run_game():
                     if screen_state == "PLAY" and t_pen is not None:
                         active_flick_pen = t_pen
                         execute_flick_on_pen(t_pen, p_slot, Vec2(grab_xy[0], grab_xy[1]), (pull_xy[0], pull_xy[1]))
+                elif ntype == "settle":
+                    if screen_state == "PLAY" and len(pens) >= 2:
+                        _apply_pen_sync_state(pens[0], nmsg.get("p0"))
+                        _apply_pen_sync_state(pens[1], nmsg.get("p1"))
+                        remote_out = nmsg.get("out")
+                        if isinstance(remote_out, (list, tuple)) and len(remote_out) >= 2:
+                            out_flags[0] = bool(remote_out[0])
+                            out_flags[1] = bool(remote_out[1])
+                            if (out_flags[0] or out_flags[1]) and falling_timer == 0 and match_winner is None:
+                                falling_timer = FALL_ANIM_FRAMES
         update_duster_wipe(dt_frame)
         if online_mode_active and screen_state == "SELECT" and select_queue:
             cur_picker = select_queue[0]
@@ -6147,6 +6185,16 @@ def run_game():
                         resolve_round_outcome()
 
                 elif was_moving and pens_stopped(get_all_active_pens()):
+                    if online_mode_active and online_net is not None and len(pens) >= 2:
+                        p0_s = _pack_pen_sync_state(pens[0])
+                        p1_s = _pack_pen_sync_state(pens[1])
+                        online_net.send({
+                            "type": "settle",
+                            "player": online_local_slot,
+                            "p0": p0_s,
+                            "p1": p1_s,
+                            "out": [bool(out_flags[0]), bool(out_flags[1])],
+                        })
                     for _gp in get_all_active_pens():
                         _gp["glide_boost"] = False
                         _gp["boost_fx"] = None
