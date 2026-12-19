@@ -3,17 +3,23 @@ import math
 import random
 import json
 import os
+import sys
+import time as _time
 import traceback
 
+_NET_IMPORT_ERROR = ""
 try:
     from net import NetClient as _ExternalNetClient
-except Exception:
+except Exception as _imp_exc:
     _ExternalNetClient = None
+    _NET_IMPORT_ERROR = repr(_imp_exc)
 
 pygame.init()
 WIDTH, HEIGHT = 1280, 640
 
-ONLINE_DEFAULT_URL = "wss://penfight-relay-2.onrender.com"
+ONLINE_FALLBACK_URL = "wss://penfight-relay-2.onrender.com"
+ONLINE_DEFAULT_URL = ONLINE_FALLBACK_URL  # replaced from penfight_settings.json once settings IO is defined
+TOUCH_MOUSE_GRACE_MS = 800  # ignore synthesized mouse events this long after a real touch
 ONLINE_LOBBY_BACK_RECT = pygame.Rect(24, 20, 130, 44)
 ONLINE_CREATE_RECT = pygame.Rect(WIDTH // 2 - 260, 225, 240, 62)
 ONLINE_JOIN_RECT = pygame.Rect(WIDTH // 2 + 20, 225, 240, 62)
@@ -36,6 +42,78 @@ clock = pygame.time.Clock()
 CHALK_UNIT_PX = 98.0
 SUPERSAMPLE = 3
 CHALK_BREAK_METER_MAX = 115.0
+
+
+def _base_dir():
+    try:
+        return os.path.dirname(os.path.abspath(__file__))
+    except Exception:
+        return os.getcwd()
+
+
+_DEBUG_LOG_MAX = 100_000
+_log_last_seen = {}
+
+
+def _log_error(context, exc=None):
+    """Report a swallowed error instead of hiding it (rate-limited per context)."""
+    now = _time.monotonic()
+    if now - _log_last_seen.get(context, -999.0) < 2.0:
+        return
+    _log_last_seen[context] = now
+    msg = f"[penfight] {context}" + (f": {exc!r}" if exc is not None else "")
+    try:
+        print(msg, file=sys.stderr)
+    except Exception:
+        pass
+    try:
+        path = os.path.join(_base_dir(), "penfight_debug.log")
+        mode = "w" if (os.path.exists(path) and os.path.getsize(path) > _DEBUG_LOG_MAX) else "a"
+        with open(path, mode, encoding="utf-8") as f:
+            f.write(msg + "\n")
+    except Exception:
+        pass
+
+
+def _atomic_write_json(path, data, **dump_kwargs):
+    """Write to a temp file, fsync, then os.replace so a crash can't leave half a file."""
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, **dump_kwargs)
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:
+        _log_error(f"could not save {os.path.basename(path)}", exc)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def _load_json_file(path):
+    """Return parsed JSON or None. A corrupt file is moved aside, never silently overwritten."""
+    try:
+        if not os.path.exists(path):
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except ValueError as exc:  # JSONDecodeError / UnicodeDecodeError
+        _log_error(f"{os.path.basename(path)} is corrupt; keeping a copy as .corrupt", exc)
+        try:
+            os.replace(path, path + ".corrupt")
+        except OSError:
+            pass
+        return None
+    except Exception as exc:
+        _log_error(f"could not read {os.path.basename(path)}", exc)
+        return None
 
 
 def get_stats_filepath():
@@ -92,49 +170,58 @@ def load_student_stats():
     legacy_path = os.path.join(os.path.dirname(path), "penfight_annual_report.json")
     load_path = path if os.path.exists(path) else (legacy_path if os.path.exists(legacy_path) else path)
     data = default_student_stats()
-    try:
-        if os.path.exists(load_path):
-            with open(load_path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    for k in (
-                        "matches_played", "matches_won", "rounds_played", "rounds_won",
-                        "flicks", "contacts", "ring_outs_forced", "self_ring_outs",
-                        "cap_toggles", "compass_toggles", "chalk_splits",
-                        "survival_runs", "survival_waves_total",
-                        "longest_streak", "longest_pen_streak",
-                        "win_streak", "best_win_streak", "unbeaten_streak", "best_unbeaten_streak",
-                        "surv_runs", "surv_waves", "surv_best_clean", "surv_best_ko", "surv_bosses",
-                        "surv_respawns", "surv_boosters_earned", "surv_boosters_used", "surv_pens_lost",
-                    ):
-                        if k in loaded and isinstance(loaded[k], (int, float)):
-                            data[k] = int(loaded[k])
-                    if "compass_toggles" not in loaded and isinstance(loaded.get("pencil_toggles"), (int, float)):
-                        data["compass_toggles"] = int(loaded["pencil_toggles"])
-                    for k in ("best_flick_chalks", "total_dist_chalks"):
-                        if k in loaded and isinstance(loaded[k], (int, float)):
-                            data[k] = float(loaded[k])
-                    for d_key in ("pen_rounds", "pen_flicks", "pen_kos", "rival_pen_kos", "pen_losses", "pen_wins"):
-                        if isinstance(loaded.get(d_key), dict):
-                            cleaned = {}
-                            for pid, val in loaded[d_key].items():
-                                if isinstance(val, (int, float)):
-                                    cleaned[str(pid)] = int(val)
-                            data[d_key] = cleaned
-                    if "best_flick_chalks" not in loaded and "max_pull_px" in loaded:
-                        data["best_flick_chalks"] = round(float(loaded["max_pull_px"]) / CHALK_UNIT_PX, 1)
-    except Exception:
-        pass
+    loaded = _load_json_file(load_path)
+    if not isinstance(loaded, dict):
+        return data
+
+    def _num(v, cast):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        try:
+            if isinstance(v, float) and not math.isfinite(v):
+                return None
+            return cast(v)
+        except (ValueError, OverflowError):
+            return None
+
+    for k in (
+        "matches_played", "matches_won", "rounds_played", "rounds_won",
+        "flicks", "contacts", "ring_outs_forced", "self_ring_outs",
+        "cap_toggles", "compass_toggles", "chalk_splits",
+        "survival_runs", "survival_waves_total",
+        "longest_streak", "longest_pen_streak",
+        "win_streak", "best_win_streak", "unbeaten_streak", "best_unbeaten_streak",
+        "surv_runs", "surv_waves", "surv_best_clean", "surv_best_ko", "surv_bosses",
+        "surv_respawns", "surv_boosters_earned", "surv_boosters_used", "surv_pens_lost",
+    ):
+        v = _num(loaded.get(k), int)
+        if v is not None:
+            data[k] = v
+    if "compass_toggles" not in loaded:
+        v = _num(loaded.get("pencil_toggles"), int)
+        if v is not None:
+            data["compass_toggles"] = v
+    for k in ("best_flick_chalks", "total_dist_chalks"):
+        v = _num(loaded.get(k), float)
+        if v is not None:
+            data[k] = v
+    for d_key in ("pen_rounds", "pen_flicks", "pen_kos", "rival_pen_kos", "pen_losses", "pen_wins"):
+        if isinstance(loaded.get(d_key), dict):
+            cleaned = {}
+            for pid, val in loaded[d_key].items():
+                iv = _num(val, int)
+                if iv is not None:
+                    cleaned[str(pid)] = iv
+            data[d_key] = cleaned
+    if "best_flick_chalks" not in loaded:
+        v = _num(loaded.get("max_pull_px"), float)
+        if v is not None:
+            data["best_flick_chalks"] = round(v / CHALK_UNIT_PX, 1)
     return data
 
 
 def save_student_stats(stats):
-    path = get_stats_filepath()
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(stats, f, indent=2)
-    except Exception:
-        pass
+    _atomic_write_json(get_stats_filepath(), stats, indent=2)
 
 
 def reset_student_stats_irreversibly():
@@ -428,24 +515,12 @@ def _settings_filepath():
 
 
 def _read_settings():
-    try:
-        p = _settings_filepath()
-        if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-    except Exception:
-        pass
-    return {}
+    data = _load_json_file(_settings_filepath())
+    return data if isinstance(data, dict) else {}
 
 
 def _write_settings(data):
-    try:
-        with open(_settings_filepath(), "w", encoding="utf-8") as f:
-            json.dump(data, f)
-    except Exception:
-        pass
+    _atomic_write_json(_settings_filepath(), data)
 
 
 def _load_haptics_setting():
@@ -485,6 +560,17 @@ def _save_survival_best(best):
     data["survival_best"] = {"2": int(best.get("2", 0)), "4": int(best.get("4", 0))}
     _write_settings(data)
 
+
+def _load_relay_url():
+    v = _read_settings().get("relay_url")
+    if isinstance(v, str):
+        v = v.strip()
+        if v.startswith(("ws://", "wss://")) and len(v) < 256:
+            return v
+    return ONLINE_FALLBACK_URL
+
+
+ONLINE_DEFAULT_URL = _load_relay_url()  # override with "relay_url" in penfight_settings.json
 
 HAPTICS_ENABLED = _load_haptics_setting()
 
@@ -2079,7 +2165,6 @@ def step_desk_physics(sim_pens, surf_spec, dt, substeps=PHYSICS_SUBSTEPS):
         is_rubber_grip = (spec["id"] == "rubber_grip")
         speed = body.velocity.length
 
-        stop_thresh = 30.0 if is_rubber_grip else 22.0
         slope_start_speed = 42.0
         if surf_spec["slope_pull"] > 0 and speed > slope_start_speed:
             active_desk = get_active_desk_rect()
@@ -2141,6 +2226,7 @@ def step_desk_physics(sim_pens, surf_spec, dt, substeps=PHYSICS_SUBSTEPS):
 
 def execute_flick_on_pen(active_pen, player_idx, grab_pt, target_pull_vec):
     global pen_touched_this_shot, shot_count_in_round, active_boost_player, boost_notice, turn
+    global online_shot_seq, online_last_shooter, online_snapshot_ok_seq
     if not active_pen or "body" not in active_pen:
         return False
     body = active_pen["body"]
@@ -2202,6 +2288,9 @@ def execute_flick_on_pen(active_pen, player_idx, grab_pt, target_pull_vec):
 
     pen_touched_this_shot = False
     shot_count_in_round += 1
+    online_shot_seq += 1
+    online_last_shooter = player_idx
+    online_snapshot_ok_seq = online_shot_seq
     if is_boosted:
         active_boost_player = None
         boost_notice = ""
@@ -2820,10 +2909,171 @@ online_local_slot = 0
 online_pending_picks = {}
 
 
+online_connected = False
+online_connect_started_ms = 0
+online_shot_seq = 0              # shots executed this match (identical on both clients)
+online_last_shooter = None       # slot that took the latest shot = authority for the settle snapshot
+online_snapshot_ok_seq = -1      # seq a snapshot may be applied for; -1 once the round is reset
+online_settle_sent_seq = -1      # seq we already sent a snapshot for
+ONLINE_FIXED_SUBDT = 1.0 / (60.0 * PHYSICS_SUBSTEPS)
+_SYNC_LIMITS = (20000.0, 20000.0, 10000.0, 50000.0, 50000.0, 5000.0)
+
+
 def _create_online_client(url=ONLINE_DEFAULT_URL):
     if _ExternalNetClient is not None:
-        return _ExternalNetClient(url)
+        try:
+            return _ExternalNetClient(url)
+        except Exception as exc:
+            _log_error("could not create online client", exc)
     return None
+
+
+def _shutdown_online_net():
+    """Stop the relay client (if any) so threads/sockets don't outlive the lobby."""
+    global online_net, online_connected
+    net = online_net
+    online_net = None
+    online_connected = False
+    if net is None:
+        return
+    for name in ("stop", "close", "shutdown", "disconnect"):
+        fn = getattr(net, name, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception as exc:
+                _log_error(f"online_net.{name}() failed", exc)
+            break
+
+
+def _as_int(v, default=None):
+    if isinstance(v, bool):
+        return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f) or f != int(f):
+        return default
+    return int(f)
+
+
+def _finite_pair(v, limit=20000.0):
+    if not isinstance(v, (list, tuple)) or len(v) < 2:
+        return None
+    out = []
+    for item in v[:2]:
+        if isinstance(item, bool):
+            return None
+        try:
+            f = float(item)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(f) or abs(f) > limit:
+            return None
+        out.append(f)
+    return (out[0], out[1])
+
+
+def _pack_pen_sync_state(pen):
+    if not pen or "body" not in pen:
+        return None
+    b = pen["body"]
+    return [
+        round(float(b.position.x), 2),
+        round(float(b.position.y), 2),
+        round(float(b.angle), 4),
+        round(float(b.velocity.x), 2),
+        round(float(b.velocity.y), 2),
+        round(float(b.angular_velocity), 4),
+    ]
+
+
+def _parse_pen_sync_state(state):
+    """Validate a remote pen snapshot. Returns 6 floats or None (all-or-nothing)."""
+    if not isinstance(state, (list, tuple)) or len(state) < 6:
+        return None
+    vals = []
+    for v, lim in zip(state[:6], _SYNC_LIMITS):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            return None
+        f = float(v)
+        if not math.isfinite(f) or abs(f) > lim:
+            return None
+        vals.append(f)
+    return vals
+
+
+def _apply_pen_sync_state(pen, vals):
+    if not pen or "body" not in pen or vals is None:
+        return
+    b = pen["body"]
+    b.position.x, b.position.y, b.angle = vals[0], vals[1], vals[2]
+    b.velocity.x, b.velocity.y, b.angular_velocity = vals[3], vals[4], vals[5]
+
+
+def _online_send_settle():
+    """Only the player who took the shot is authoritative; the other client applies it."""
+    global online_settle_sent_seq
+    if not (online_mode_active and online_net is not None and len(pens) >= 2):
+        return
+    if online_last_shooter is None or online_last_shooter != online_local_slot:
+        return
+    if online_settle_sent_seq == online_shot_seq:
+        return
+    online_settle_sent_seq = online_shot_seq
+    try:
+        online_net.send({
+            "type": "settle",
+            "player": online_local_slot,
+            "seq": online_shot_seq,
+            "p0": _pack_pen_sync_state(pens[0]),
+            "p1": _pack_pen_sync_state(pens[1]),
+            "out": [bool(out_flags[0]), bool(out_flags[1])],
+            "sd_stage": sudden_death_stage,
+        })
+    except Exception as exc:
+        _log_error("could not send settle snapshot", exc)
+
+
+def _online_apply_settle(nmsg):
+    """Apply the shooter's snapshot, but only for the current shot of the current round."""
+    global falling_timer, sudden_death_stage
+    if screen_state != "PLAY" or len(pens) < 2 or match_winner is not None:
+        return
+    seq = _as_int(nmsg.get("seq"))
+    sender = _as_int(nmsg.get("player"))
+    if seq is None or sender is None:
+        return
+    if sender == online_local_slot or sender != online_last_shooter:
+        return
+    if seq != online_shot_seq or seq != online_snapshot_ok_seq:
+        return  # stale: a newer shot or a new round has started locally
+    s0 = _parse_pen_sync_state(nmsg.get("p0"))
+    s1 = _parse_pen_sync_state(nmsg.get("p1"))
+    if s0 is None or s1 is None:
+        return
+    remote_out = nmsg.get("out")
+    flags = None
+    if isinstance(remote_out, (list, tuple)) and len(remote_out) >= 2:
+        flags = (bool(remote_out[0]), bool(remote_out[1]))
+    remote_sd = max(0, min(_as_int(nmsg.get("sd_stage"), 0), 12))
+
+    guard = 0
+    while sudden_death_stage < remote_sd and guard < 12:
+        guard += 1
+        if not trigger_sudden_death_edge_break(SURFACES[selected_surface_idx]):
+            sudden_death_stage = remote_sd
+            break
+
+    _apply_pen_sync_state(pens[0], s0)
+    _apply_pen_sync_state(pens[1], s1)
+    if flags is not None:
+        out_flags[0], out_flags[1] = flags
+        if (flags[0] or flags[1]) and falling_timer == 0:
+            falling_timer = FALL_ANIM_FRAMES
+        elif not (flags[0] or flags[1]) and falling_timer > 0:
+            falling_timer = 0  # shooter says nobody fell; drop our own false ring-out
 
 
 def draw_online_lobby(surface, mouse_pos):
@@ -3930,7 +4180,9 @@ def finalize_match_records(winner_text):
 
     p2_lbl = get_p2_name()
     is_draw = "Draw" in winner_text
-    p1_won = (not is_draw) and winner_text.startswith("Player 1")
+    # Online forfeit: local always gets "You win — … chickened out"
+    local_forfeit_win = "chickened out" in (winner_text or "").lower()
+    p1_won = local_forfeit_win or ((not is_draw) and winner_text.startswith("Player 1"))
 
     if game_mode == "survival":
         size_key = str(surv["box_size"])
@@ -4384,7 +4636,9 @@ surv = {
     "phase": None, "keep_left": 0, "keep": [], "skip_on": False, "skip_waves": 0,
     "traded": [], "since_trade": 0, "streak": 0, "best_streak": 0,
     "pen_streak": 0, "best_pen_streak": 0,
-    "defeated_pens": 0,
+    "defeated_pens": 0,       # lifetime KOs this run (HUD / best_ko)
+    "respawn_charge": 0,      # progress toward Instant Respawn (0..8)
+    "booster_charge": 0,      # progress toward next booster; zeros when you fall
     "boosters": [], "armed": [], "protractor_rotated": False,
     "lost_this_wave": False,
     "cpu_total": 1, "cpu_first_pending": False, "boss_idx": None,
@@ -4400,17 +4654,116 @@ SURV_NOTES_BTN_RECT = pygame.Rect(WIDTH // 2 + 6, HEIGHT - 46, 116, 40)
 
 
 def get_play_bottom_rects():
+    """Return (quit_rect, notes_rect_or_None). Quit replaces the old bare MENU."""
+    gap = 12
+    btn_w = 116
+    btn_h = 40
+    btn_y = HEIGHT - 46
     if game_mode == "survival":
-        gap = 12
-        btn_w = 116
-        btn_h = 40
-        btn_y = HEIGHT - 46
         total_w = btn_w * 2 + gap
         start_x = WIDTH // 2 - total_w // 2
-        menu_r = pygame.Rect(start_x, btn_y, btn_w, btn_h)
+        quit_r = pygame.Rect(start_x, btn_y, btn_w, btn_h)
         notes_r = pygame.Rect(start_x + btn_w + gap, btn_y, btn_w, btn_h)
-        return menu_r, notes_r
-    return MENU_BTN_RECT, None
+        return quit_r, notes_r
+    quit_r = pygame.Rect(WIDTH // 2 - btn_w // 2, btn_y, btn_w, btn_h)
+    return quit_r, None
+
+
+# Quit confirmation (all modes) — school-desk snark, not a sterile system dialog
+quit_confirm_open = False
+quit_confirm_line = ""
+QUIT_SNARK_LINES = [
+    "Sneaking out before the bell?",
+    "Desk's still warm. Bail anyway?",
+    "Class Monitor will notice. Leave the match?",
+    "Pens down for good? Really?",
+    "Walk away mid-flick? Bold strategy.",
+    "The back row is watching. Quit the match?",
+]
+QUIT_STAY_RECT = pygame.Rect(WIDTH // 2 - 220, HEIGHT // 2 + 70, 200, 48)
+QUIT_LEAVE_RECT = pygame.Rect(WIDTH // 2 + 20, HEIGHT // 2 + 70, 200, 48)
+
+
+def open_quit_confirm():
+    global quit_confirm_open, quit_confirm_line
+    quit_confirm_open = True
+    quit_confirm_line = random.choice(QUIT_SNARK_LINES)
+
+
+def close_quit_confirm():
+    global quit_confirm_open
+    quit_confirm_open = False
+
+
+def execute_confirmed_quit():
+    """Leave match after confirm. Online: send leave (forfeit for opponent), then drop relay."""
+    global quit_confirm_open, screen_state, sudden_death_stage, dragging, online_mode_active
+    quit_confirm_open = False
+    sudden_death_stage = 0
+    dragging = False
+    if online_mode_active and online_net is not None:
+        try:
+            if hasattr(online_net, "send_leave"):
+                online_net.send_leave()
+            else:
+                online_net.send({"type": "leave", "player": online_local_slot})
+        except Exception as exc:
+            _log_error("could not send leave", exc)
+        # Brief moment so leave can flush before socket teardown
+        try:
+            _time.sleep(0.08)
+        except Exception:
+            pass
+        _shutdown_online_net()
+        online_mode_active = False
+    screen_state = "MENU"
+
+
+def draw_quit_confirm(surface, mouse_pos):
+    veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    veil.fill((12, 16, 22, 175))
+    surface.blit(veil, (0, 0))
+    card = pygame.Rect(WIDTH // 2 - 280, HEIGHT // 2 - 120, 560, 250)
+    pygame.draw.rect(surface, (34, 52, 42), card, border_radius=12)
+    pygame.draw.rect(surface, (210, 220, 195), card, width=3, border_radius=12)
+    title = chalk_card_title.render("PASSING A NOTE TO THE MONITOR", True, (245, 248, 230))
+    surface.blit(title, title.get_rect(center=(card.centerx, card.y + 36)))
+    body = med_font.render(_fit_line_to_width(quit_confirm_line or QUIT_SNARK_LINES[0], med_font, card.width - 48), True, (230, 235, 220))
+    surface.blit(body, body.get_rect(center=(card.centerx, card.y + 95)))
+    sub = small_font.render("This ends the match on your side.", True, (180, 200, 170))
+    surface.blit(sub, sub.get_rect(center=(card.centerx, card.y + 130)))
+    stay_hov = QUIT_STAY_RECT.collidepoint(mouse_pos)
+    leave_hov = QUIT_LEAVE_RECT.collidepoint(mouse_pos)
+    draw_touch_button(surface, QUIT_STAY_RECT, "KEEP FLICKING", (46, 120, 90) if stay_hov else (36, 96, 72), (155, 240, 185))
+    draw_touch_button(surface, QUIT_LEAVE_RECT, "I'M OUT", (140, 55, 55) if leave_hov else (110, 42, 42), (255, 170, 170))
+
+
+def apply_online_opponent_chickened_out():
+    """Peer left on purpose → local win + stats."""
+    global match_winner, screen_state, dragging, online_peer_ready, match_recorded, class_monitor_note
+    online_peer_ready = False
+    dragging = False
+    if match_winner is not None or match_recorded:
+        screen_state = "ONLINE_LOBBY"
+        return
+    match_winner = "You win — opponent chickened out!"
+    finalize_match_records(match_winner)
+    class_monitor_note = "Class Monitor: They folded faster than a pop quiz. Win stands."
+    screen_state = "PLAY"  # term report card draws when match_winner set
+
+
+def apply_online_disruption():
+    """Connection died → no stats, themed abort back to lobby."""
+    global screen_state, dragging, online_peer_ready, online_connected, online_status_msg, online_mode_active
+    online_connected = False
+    online_peer_ready = False
+    dragging = False
+    online_status_msg = "Caught by the teacher — line went dead. No mark on the record. Play again."
+    if match_winner is None:
+        # Do not finalize_match_records — disruption is not a result
+        screen_state = "ONLINE_LOBBY"
+
+
 SURV_NOTES_SETUP_BTN_RECT = pygame.Rect(WIDTH - 168, 20, 140, 44)
 SURV_NOTES_CLOSE_RECT = pygame.Rect(0, 0, 0, 0)  # filled when drawn
 
@@ -4448,19 +4801,18 @@ def draw_survival_monitor_notes(surface, mouse_pos):
     surface.blit(sub, sub.get_rect(center=(card.centerx, card.y + 54)))
 
     lines = [
-        ("BOOSTERS (3 DEFEATED PENS)", (255, 225, 110)),
-        (f"Defeat {SURVIVAL_BOOST_PENS} pens to earn a booster.", (230, 235, 220)),
-        ("POWER RUSH — heavier knock on your next flick.", (220, 228, 210)),
-        ("WET DESK — longer glide on your next flick.", (220, 228, 210)),
-        ("PROTRACTOR — arm it, then use ROTATE before you flick.", (220, 228, 210)),
-        ("Tap a held booster to arm it. It spends on that flick only.", (200, 210, 195)),
+        ("BOOSTERS (CLEAN KOs ONLY)", (255, 225, 110)),
+        (f"{SURVIVAL_BOOST_PENS} KOs without falling earns a booster.", (230, 235, 220)),
+        ("Fall and the booster meter resets — no reward for trading hits.", (220, 228, 210)),
+        ("POWER RUSH / WET DESK / PROTRACTOR — arm, then flick.", (220, 228, 210)),
         ("", (230, 235, 220)),
         ("SKIP AHEAD / TRADED PENS", (255, 225, 110)),
         ("Optional at run start: jump waves by trading pens away.", (230, 235, 220)),
         ("Traded pens sit out, then return after 10 waves cleared.", (220, 228, 210)),
         ("", (230, 235, 220)),
         ("8-PEN RESPAWN & THE BOX", (255, 225, 110)),
-        (f"At {SURVIVAL_RESPAWN_PENS} defeated pens: Instant Respawn if your pen falls.", (230, 235, 220)),
+        (f"Bank {SURVIVAL_RESPAWN_PENS} KOs for Instant Respawn when you fall.", (230, 235, 220)),
+        ("Spend resets the charge — a same-round KO still counts.", (220, 228, 210)),
         ("Fallen pens return every 5 waves. Empty box = run over.", (220, 228, 210)),
         ("Desk surface and school tier change as waves climb.", (200, 210, 195)),
     ]
@@ -4583,7 +4935,7 @@ def _survival_start_keep_phase():
 
 
 def begin_survival():
-    global opponent_mode, round_banner, open_box_player
+    global round_banner, open_box_player
     if surv["saved_opp"] is None:
         surv["saved_opp"] = opponent_mode
     begin_match()
@@ -4591,7 +4943,7 @@ def begin_survival():
     size = surv["box_size"]
     surv.update(
         cleared=0, streak=0, best_streak=0, pen_streak=0, best_pen_streak=0,
-        defeated_pens=0,
+        defeated_pens=0, respawn_charge=0, booster_charge=0,
         boosters=[], armed=[], protractor_rotated=False,
         traded=[], since_trade=0, lost_this_wave=False,
         cpu_first_pending=False, skip_waves=0, phase=None, keep_left=0,
@@ -4736,10 +5088,16 @@ def _resolve_survival_inner(p1_out, p2_out, p1_pid):
     respawned = False
 
     if p2_out:
+        # Lifetime KO tally (never wiped by respawn)
         surv["defeated_pens"] = surv.get("defeated_pens", 0) + 1
-        if surv["defeated_pens"] % SURVIVAL_BOOST_PENS == 0:
-            kind = survival_grant_booster()
-            notes.append(f"BOOSTER EARNED (3 KOs): {BOOSTER_NAMES[kind]}" if kind else "Booster slots full")
+        surv["respawn_charge"] = surv.get("respawn_charge", 0) + 1
+        # Booster charge only for KOs when you stay up — rewards clean play
+        if not p1_out:
+            surv["booster_charge"] = surv.get("booster_charge", 0) + 1
+            if surv["booster_charge"] >= SURVIVAL_BOOST_PENS:
+                kind = survival_grant_booster()
+                surv["booster_charge"] = 0
+                notes.append(f"BOOSTER EARNED (3 clean KOs): {BOOSTER_NAMES[kind]}" if kind else "Booster slots full")
         if cpu_pen in alive_pens[1]:
             alive_pens[1].remove(cpu_pen)
         if not p1_out:
@@ -4749,14 +5107,17 @@ def _resolve_survival_inner(p1_out, p2_out, p1_pid):
     if p1_out:
         surv["lost_this_wave"] = True
         surv["pen_streak"] = 0
+        # Getting handed a defeat always burns booster progress
+        surv["booster_charge"] = 0
         run_d["pens_lost"] = int(run_d.get("pens_lost", 0)) + 1
         student_stats["surv_pens_lost"] = int(student_stats.get("surv_pens_lost", 0)) + 1
-        if surv.get("defeated_pens", 0) >= SURVIVAL_RESPAWN_PENS:
+        if surv.get("respawn_charge", 0) >= SURVIVAL_RESPAWN_PENS:
             respawned = True
-            surv["defeated_pens"] -= SURVIVAL_RESPAWN_PENS
+            # Spend the respawn charge; keep a same-round KO if you also benched them
+            surv["respawn_charge"] = 1 if p2_out else 0
             run_d["respawns"] = int(run_d.get("respawns", 0)) + 1
             student_stats["surv_respawns"] = int(student_stats.get("surv_respawns", 0)) + 1
-            notes.append("INSTANT RESPAWN! (8 KOs spent)")
+            notes.append("INSTANT RESPAWN!" + (" (this KO still counts)" if p2_out else ""))
         elif player_pen in alive_pens[0]:
             alive_pens[0].remove(player_pen)
         surv["streak"] = 0
@@ -4882,6 +5243,8 @@ def _survival_run_valid(d):
             and d["cpu_idx"] in d["alive1"] and len(d["alive1"]) > 0
             and isinstance(d["streak"], int) and d["streak"] >= 0 and isinstance(d["since_trade"], int)
             and isinstance(d.get("defeated_pens", 0), int) and d.get("defeated_pens", 0) >= 0
+            and isinstance(d.get("respawn_charge", 0), int) and d.get("respawn_charge", 0) >= 0
+            and isinstance(d.get("booster_charge", 0), int) and d.get("booster_charge", 0) >= 0
             and isinstance(d["boosters"], list) and all(b in BOOSTER_KINDS for b in d["boosters"])
             and len(set(d["boosters"])) == len(d["boosters"])
             and ints([d["surface"]], len(SURFACES))
@@ -4892,7 +5255,10 @@ def _survival_run_valid(d):
 
 def survival_save_run():
     snap = {
-        "cleared": surv["cleared"], "box": list(surv["box"]), "box_size": surv["box_size"], "defeated_pens": surv.get("defeated_pens", 0),
+        "cleared": surv["cleared"], "box": list(surv["box"]), "box_size": surv["box_size"],
+        "defeated_pens": surv.get("defeated_pens", 0),
+        "respawn_charge": surv.get("respawn_charge", 0),
+        "booster_charge": surv.get("booster_charge", 0),
         "skip_on": bool(surv["skip_on"]), "skip_waves": surv["skip_waves"], "traded": list(surv["traded"]),
         "since_trade": surv["since_trade"], "streak": surv["streak"],
         "best_streak": surv.get("best_streak", surv["streak"]),
@@ -4941,6 +5307,8 @@ def survival_resume_run():
         streak=d["streak"], best_streak=d.get("best_streak", d["streak"]),
         pen_streak=d.get("pen_streak", 0), best_pen_streak=d.get("best_pen_streak", d.get("pen_streak", 0)),
         defeated_pens=d.get("defeated_pens", 0),
+        respawn_charge=d.get("respawn_charge", 0),
+        booster_charge=d.get("booster_charge", 0),
         boosters=list(d["boosters"]), armed=[], protractor_rotated=False, phase=None, keep_left=0, keep=[],
         draft_left=0, cpu_total=d["cpu_total"], boss_idx=d.get("boss_idx"),
         lost_this_wave=d["lost_this_wave"], cpu_first_pending=d["cpu_first_pending"], run={**_fresh_surv_run_counters(), **(d.get("run") if isinstance(d.get("run"), dict) else {})},
@@ -5024,7 +5392,7 @@ class FreePlayMode(BaseMode):
         return True
 
     def resolve_outcome(self, p1_out, p2_out, p1_pid):
-        global match_winner, round_banner, select_queue, screen_state, series_wins
+        global match_winner, round_banner, select_queue, screen_state
         p2_lbl = get_p2_name()
 
         if p1_out and p2_out:
@@ -5056,7 +5424,7 @@ class ArcadeBoxMode(BaseMode):
         return True
 
     def resolve_outcome(self, p1_out, p2_out, p1_pid):
-        global koth_holder, match_winner, round_banner, select_queue, screen_state, selected_idx
+        global koth_holder, match_winner, round_banner, select_queue, screen_state
         p2_lbl = get_p2_name()
 
         if p1_out and p2_out:
@@ -5115,7 +5483,7 @@ class ArcadeBoxMode(BaseMode):
 
     def _after_elimination(self, l_idx):
         """Knockout vs Tactical differ only in who picks next."""
-        global select_queue, screen_state, selected_idx
+        global select_queue, screen_state
         select_queue = [0, 1]
         screen_state = "SELECT"
 
@@ -5124,7 +5492,7 @@ class KnockoutMode(ArcadeBoxMode):
     id = "knockout"
 
     def _after_elimination(self, l_idx):
-        global select_queue, screen_state, selected_idx
+        global select_queue, screen_state
         if l_idx == 1 and opponent_mode != "2p" and not online_mode_active:
             selected_idx[1] = cpu_choose_item()
             launch_round()
@@ -5200,6 +5568,8 @@ def begin_match():
     global active_boost_player, boost_notice, screen_state
     global WORN_HAZARDS, falling_timer, out_flags, cpu_think_timer, cpu_planned_shot, term_stats, active_flick_dist
     global pen_round_session, pen_flick_session, pen_ko_session, pen_win_session
+    global collected_pens_by_player, collected_pens, collected_tray_open, rival_ko_session, pen_loss_session, sudden_death_stage
+    global online_shot_seq, online_last_shooter, online_snapshot_ok_seq, online_settle_sent_seq
     WORN_HAZARDS = generate_worn_hazards()
     alive_pens = [[0, 1, 2, 3], [0, 1, 2, 3]]
     selected_idx = [None, None]
@@ -5242,6 +5612,10 @@ def begin_match():
     cpu_think_timer = 0
     cpu_planned_shot = None
     sudden_death_stage = 0
+    online_shot_seq = 0
+    online_last_shooter = None
+    online_snapshot_ok_seq = -1
+    online_settle_sent_seq = -1
     screen_state = "SELECT"
 
 
@@ -5250,6 +5624,7 @@ def launch_round():
     global turn, dragging, round_banner, screen_state
     global shot_count_in_round, pen_touched_this_shot, active_boost_player, boost_notice
     global open_box_player, falling_timer, out_flags, cpu_think_timer, cpu_planned_shot, active_flick_dist
+    global sudden_death_stage, online_snapshot_ok_seq
 
     p1_spec = ALL_ITEMS[selected_idx[0]]
     p2_spec = ALL_ITEMS[selected_idx[1]]
@@ -5277,6 +5652,7 @@ def launch_round():
     active_flick_dist = {0: 0.0, 1: 0.0}
     shot_count_in_round = 0
     sudden_death_stage = 0
+    online_snapshot_ok_seq = -1
     pen_touched_this_shot = False
     active_boost_player = None
     boost_notice = ""
@@ -5291,7 +5667,7 @@ def launch_round():
 
 
 def handle_pen_pick(item_idx):
-    global select_queue, open_box_player, turn
+    global open_box_player
     if not select_queue:
         return
     picker = select_queue[0]
@@ -5318,32 +5694,6 @@ def handle_pen_pick(item_idx):
         launch_round()
         current_mode.after_both_picked()
 
-
-
-def _pack_pen_sync_state(pen):
-    if not pen or "body" not in pen:
-        return None
-    b = pen["body"]
-    return [
-        round(float(b.position.x), 2),
-        round(float(b.position.y), 2),
-        round(float(b.angle), 4),
-        round(float(b.velocity.x), 2),
-        round(float(b.velocity.y), 2),
-        round(float(b.angular_velocity), 4),
-    ]
-
-
-def _apply_pen_sync_state(pen, state):
-    if not pen or "body" not in pen or not isinstance(state, (list, tuple)) or len(state) < 6:
-        return
-    b = pen["body"]
-    b.position.x = float(state[0])
-    b.position.y = float(state[1])
-    b.angle = float(state[2])
-    b.velocity.x = float(state[3])
-    b.velocity.y = float(state[4])
-    b.angular_velocity = float(state[5])
 
 
 def resolve_round_outcome():
@@ -5436,76 +5786,140 @@ def run_game():
     global chalk_pieces, chalk_pieces_p2, active_boost_player, boost_notice
     global cpu_think_timer, cpu_planned_shot, pen_touched_this_shot, reset_confirm_armed, rules_selected_item, report_page
     global DESK_RECT, sudden_death_stage, game_mode, current_mode, online_mode_active, online_net, online_room_input, online_status_msg, online_peer_ready, online_local_slot, online_pending_picks
+    global online_connected, online_connect_started_ms
 
-    saw_finger_event = False
+    last_finger_ms = -100000
+    online_phys_accum = 0.0
     mouse_pos = (WIDTH // 2, HEIGHT // 2)
     running = True
     while running:
         dt_frame = clock.tick(60) / 1000.0
         frame_steps = max(1, int(round(min(dt_frame, 0.1) * 60.0)))
-        if not saw_finger_event:
+        if (pygame.time.get_ticks() - last_finger_ms) > TOUCH_MOUSE_GRACE_MS:
             mouse_pos = to_virtual_pos(pygame.mouse.get_pos())
 
         if online_net is not None:
-            for nmsg in online_net.poll():
-                ntype = nmsg.get("type")
-                if ntype == "connected":
-                    online_status_msg = "Connected. Create or join a 4-digit room."
-                elif ntype == "created":
-                    online_room_input = str(nmsg.get("room", ""))
-                    online_local_slot = 0
-                    online_peer_ready = False
-                    online_status_msg = f"Room {online_room_input} created. Share code with Player 2."
-                elif ntype == "ready":
-                    online_room_input = str(nmsg.get("room", online_room_input))
-                    online_local_slot = int(nmsg.get("player", 1))
-                    collected_pens[:] = list(collected_pens_by_player.get(online_local_slot, []))
-                    online_peer_ready = True
-                    online_status_msg = f"Both players in room {online_room_input}! Host can start."
-                elif ntype == "round_start":
-                    opponent_mode = "2p"
-                    current_mode = make_mode("knockout")
-                    game_mode = current_mode.id
-                    selected_surface_idx = 0
-                    begin_match()
-                elif ntype == "error":
-                    online_status_msg = f"Relay error: {nmsg.get('message', 'unknown')}"
-                elif ntype == "peer_left":
-                    online_peer_ready = False
-                    online_status_msg = "Opponent left the room."
-                elif ntype == "pick":
-                    p_slot = int(nmsg.get("player", 1))
-                    pid_val = nmsg.get("pen_id")
-                    pick_pool = CORE_PENS if online_mode_active else ALL_ITEMS
-                    p_idx = next((i for i, sp in enumerate(pick_pool) if sp["id"] == pid_val), 0)
-                    if screen_state == "SELECT" and select_queue and select_queue[0] == p_slot:
-                        handle_pen_pick(p_idx)
-                    else:
-                        online_pending_picks[p_slot] = p_idx
-                elif ntype == "cap_toggle":
-                    p_slot = int(nmsg.get("player", 1))
-                    turn_pieces = get_player_active_pens(p_slot)
-                    if turn_pieces and toggle_pen_cap(turn_pieces[0]):
-                        term_stats[p_slot]["cap_toggles"] += 1
-                elif ntype == "shot":
-                    p_slot = int(nmsg.get("player", 1))
-                    grab_xy = nmsg.get("grab", [0.0, 0.0])
-                    pull_xy = nmsg.get("pull", [0.0, 0.0])
-                    turn_pieces = get_player_active_pens(p_slot)
-                    t_pen = turn_pieces[0] if turn_pieces else None
-                    if screen_state == "PLAY" and t_pen is not None:
-                        active_flick_pen = t_pen
-                        execute_flick_on_pen(t_pen, p_slot, Vec2(grab_xy[0], grab_xy[1]), (pull_xy[0], pull_xy[1]))
-                elif ntype == "settle":
-                    if screen_state == "PLAY" and len(pens) >= 2:
-                        _apply_pen_sync_state(pens[0], nmsg.get("p0"))
-                        _apply_pen_sync_state(pens[1], nmsg.get("p1"))
-                        remote_out = nmsg.get("out")
-                        if isinstance(remote_out, (list, tuple)) and len(remote_out) >= 2:
-                            out_flags[0] = bool(remote_out[0])
-                            out_flags[1] = bool(remote_out[1])
-                            if (out_flags[0] or out_flags[1]) and falling_timer == 0 and match_winner is None:
-                                falling_timer = FALL_ANIM_FRAMES
+            try:
+                _net_msgs = list(online_net.poll() or [])
+            except Exception as exc:
+                _log_error("net poll failed", exc)
+                _net_msgs = []
+            for nmsg in _net_msgs:
+                if not isinstance(nmsg, dict):
+                    continue
+                try:
+                    ntype = nmsg.get("type")
+                    if ntype == "connected":
+                        online_connected = True
+                        online_status_msg = "Connected. Create or join a 4-digit room."
+                    elif ntype == "created":
+                        online_room_input = str(nmsg.get("room", ""))[:8]
+                        online_local_slot = 0
+                        online_peer_ready = False
+                        online_status_msg = f"Room {online_room_input} created. Share code with Player 2."
+                    elif ntype == "ready":
+                        online_room_input = str(nmsg.get("room", online_room_input))[:8]
+                        _slot = _as_int(nmsg.get("player"), 1)
+                        online_local_slot = _slot if _slot in (0, 1) else 1
+                        collected_pens[:] = list(collected_pens_by_player.get(online_local_slot, []))
+                        online_peer_ready = True
+                        online_status_msg = f"Both players in room {online_room_input}! Host can start."
+                    elif ntype == "round_start":
+                        opponent_mode = "2p"
+                        current_mode = make_mode("knockout")
+                        game_mode = current_mode.id
+                        selected_surface_idx = 0
+                        begin_match()
+                    elif ntype == "error":
+                        online_status_msg = f"Relay error: {str(nmsg.get('message', 'unknown'))[:80]}"
+                    elif ntype == "peer_left":
+                        reason = str(nmsg.get("reason", "quit")).lower()
+                        if screen_state in ("PLAY", "SELECT") and match_winner is None:
+                            if reason == "drop":
+                                # Peer lost network / app died — no forfeit stats
+                                apply_online_disruption()
+                            else:
+                                # Clean leave / quit button
+                                apply_online_opponent_chickened_out()
+                        else:
+                            online_peer_ready = False
+                            online_status_msg = (
+                                "Caught by the teacher — opponent dropped."
+                                if reason == "drop"
+                                else "Opponent left the room."
+                            )
+                            if screen_state not in ("PLAY", "SELECT"):
+                                screen_state = "ONLINE_LOBBY"
+                            dragging = False
+                    elif ntype in ("disconnected", "closed"):
+                        # Our own socket died (not peer_left). No forfeit awarded to us.
+                        if screen_state in ("PLAY", "SELECT") and match_winner is None:
+                            apply_online_disruption()
+                        else:
+                            online_connected = False
+                            online_peer_ready = False
+                            online_status_msg = "Lost connection to the relay. Tap < MENU and try again."
+                            if screen_state in ("PLAY", "SELECT"):
+                                screen_state = "ONLINE_LOBBY"
+                            dragging = False
+                    elif ntype == "pick":
+                        p_slot = _as_int(nmsg.get("player"))
+                        pid_val = nmsg.get("pen_id")
+                        if p_slot in (0, 1) and p_slot != online_local_slot:
+                            pick_pool = CORE_PENS if online_mode_active else ALL_ITEMS
+                            p_idx = next((i for i, sp in enumerate(pick_pool) if sp["id"] == pid_val), None)
+                            if p_idx is not None:
+                                if screen_state == "SELECT" and select_queue and select_queue[0] == p_slot:
+                                    handle_pen_pick(p_idx)
+                                else:
+                                    online_pending_picks[p_slot] = p_idx
+                    elif ntype == "cap_toggle":
+                        p_slot = _as_int(nmsg.get("player"))
+                        if screen_state == "PLAY" and p_slot in (0, 1) and p_slot != online_local_slot and p_slot == turn:
+                            turn_pieces = get_player_active_pens(p_slot)
+                            if turn_pieces and toggle_pen_cap(turn_pieces[0]):
+                                term_stats[p_slot]["cap_toggles"] += 1
+                    elif ntype == "shot":
+                        p_slot = _as_int(nmsg.get("player"))
+                        grab_xy = _finite_pair(nmsg.get("grab"))
+                        pull_xy = _finite_pair(nmsg.get("pull"))
+                        if (
+                            screen_state == "PLAY"
+                            and p_slot in (0, 1)
+                            and p_slot != online_local_slot
+                            and p_slot == turn
+                            and grab_xy is not None
+                            and pull_xy is not None
+                        ):
+                            turn_pieces = get_player_active_pens(p_slot)
+                            t_pen = turn_pieces[0] if turn_pieces else None
+                            if t_pen is not None:
+                                _b = t_pen["body"]
+                                _gx = max(-_b.length, min(_b.length, grab_xy[0]))
+                                _gy = max(-_b.thickness * 2.0, min(_b.thickness * 2.0, grab_xy[1]))
+                                active_flick_pen = t_pen
+                                execute_flick_on_pen(t_pen, p_slot, Vec2(_gx, _gy), pull_xy)
+                    elif ntype == "settle":
+                        _online_apply_settle(nmsg)
+                except Exception as exc:
+                    _log_error(f"bad net message {nmsg.get('type')!r}", exc)
+
+        if screen_state == "MENU" and online_net is not None:
+            _shutdown_online_net()
+            online_mode_active = False
+        elif (
+            screen_state == "ONLINE_LOBBY"
+            and online_net is not None
+            and not online_connected
+            and online_status_msg.startswith(("Connecting", "Waking", "Couldn't reach"))
+        ):
+            _waited = (pygame.time.get_ticks() - online_connect_started_ms) / 1000.0
+            if _waited < 8:
+                online_status_msg = "Connecting to relay..."
+            elif _waited < 75:
+                online_status_msg = f"Waking up the relay (free hosting can take ~1 min)... {int(_waited)}s"
+            else:
+                online_status_msg = "Couldn't reach the relay. Tap < MENU and try again."
         update_duster_wipe(dt_frame)
         if online_mode_active and screen_state == "SELECT" and select_queue:
             cur_picker = select_queue[0]
@@ -5522,13 +5936,13 @@ def run_game():
 
         for event in pygame.event.get():
             if event.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
-                saw_finger_event = True
+                last_finger_ms = pygame.time.get_ticks()
                 ev_pos = (int(event.x * WIDTH), int(event.y * HEIGHT))
                 mouse_pos = ev_pos
                 is_press = (event.type == pygame.FINGERDOWN)
                 is_release = (event.type == pygame.FINGERUP)
             elif event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
-                if saw_finger_event:
+                if getattr(event, "touch", False) or (pygame.time.get_ticks() - last_finger_ms) <= TOUCH_MOUSE_GRACE_MS:
                     continue
                 ev_pos = to_virtual_pos(event.pos)
                 mouse_pos = ev_pos
@@ -5543,12 +5957,16 @@ def run_game():
                 running = False
 
             elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                if collected_tray_open:
+                if quit_confirm_open:
+                    close_quit_confirm()
+                elif collected_tray_open:
                     collected_tray_open = False
                 elif surv_notes_open:
                     close_survival_notes()
                 elif screen_state == "RULES" and rules_selected_item is not None:
                     rules_selected_item = None
+                elif screen_state in ("PLAY", "SELECT") and match_winner is None:
+                    open_quit_confirm()
                 else:
                     reset_confirm_armed = False
                     rules_selected_item = None
@@ -5560,6 +5978,15 @@ def run_game():
             elif wipe_active:
                 continue
 
+            elif quit_confirm_open:
+                if is_press:
+                    if QUIT_STAY_RECT.collidepoint(ev_pos):
+                        close_quit_confirm()
+                    elif QUIT_LEAVE_RECT.collidepoint(ev_pos):
+                        execute_confirmed_quit()
+                    # tap outside stays on dialog (must choose)
+                continue
+
             elif surv_notes_open:
                 if is_press:
                     close_survival_notes()
@@ -5568,6 +5995,7 @@ def run_game():
             elif screen_state == "ONLINE_LOBBY":
                 if is_press:
                     if ONLINE_LOBBY_BACK_RECT.collidepoint(ev_pos):
+                        _shutdown_online_net()
                         online_mode_active = False
                         screen_state = "MENU"
                     elif ONLINE_CREATE_RECT.collidepoint(ev_pos) and online_net:
@@ -5611,12 +6039,19 @@ def run_game():
                         if online_net is None:
                             online_net = _create_online_client(ONLINE_DEFAULT_URL)
                         if online_net is not None:
-                            online_net.start()
+                            try:
+                                online_net.start()
+                            except Exception as exc:
+                                _log_error("online_net.start() failed", exc)
+                                _shutdown_online_net()
+                        if online_net is not None:
+                            online_connected = False
+                            online_connect_started_ms = pygame.time.get_ticks()
                             online_status_msg = "Connecting to relay..."
                             screen_state = "ONLINE_LOBBY"
                         else:
                             online_mode_active = False
-                            online_status_msg = "net.py / websockets not found."
+                            online_status_msg = ("Online unavailable: " + (_NET_IMPORT_ERROR or "net.py / websockets not found."))[:90]
                     elif RULES_BTN_RECT.collidepoint(ev_pos):
                         rules_active_tab = 0
                         rules_selected_item = None
@@ -5708,8 +6143,8 @@ def run_game():
                 is_fp = (game_mode == "freeplay") and not online_mode_active
                 max_items = len(ALL_ITEMS) if is_fp else len(CORE_PENS)
                 if is_press:
-                    if MENU_BTN_RECT.collidepoint(ev_pos):
-                        screen_state = "MENU"
+                    if get_play_bottom_rects()[0].collidepoint(ev_pos) or MENU_BTN_RECT.collidepoint(ev_pos):
+                        open_quit_confirm()
                     elif open_box_player == picker:
                         picked_slot = False
                         for item_i in range(max_items):
@@ -5741,9 +6176,17 @@ def run_game():
                 if is_press:
                     if match_winner is not None:
                         if REPLAY_BTN_RECT.collidepoint(ev_pos):
-                            start_new_match()
+                            if online_mode_active or "chickened out" in (match_winner or "").lower():
+                                _shutdown_online_net()
+                                online_mode_active = False
+                                screen_state = "ONLINE_LOBBY"
+                                online_status_msg = "Room closed. Create or join again."
+                            else:
+                                start_new_match()
                         elif END_MENU_BTN_RECT.collidepoint(ev_pos):
                             sudden_death_stage = 0
+                            _shutdown_online_net()
+                            online_mode_active = False
                             screen_state = "MENU"
                     elif COLLECTED_BTN_RECT.collidepoint(ev_pos):
                         collected_tray_open = not collected_tray_open
@@ -5751,9 +6194,7 @@ def run_game():
                         if not get_collected_tray_rect().collidepoint(ev_pos):
                             collected_tray_open = False
                     elif get_play_bottom_rects()[0].collidepoint(ev_pos):
-                        sudden_death_stage = 0
-                        screen_state = "MENU"
-                        dragging = False
+                        open_quit_confirm()
                     elif get_play_bottom_rects()[1] is not None and get_play_bottom_rects()[1].collidepoint(ev_pos):
                         open_survival_notes(mark_seen=True)
                     elif can_human_act:
@@ -5933,7 +6374,7 @@ def run_game():
             screen.blit(FLOOR_BG_SURF, (0, 0))
             surf_spec = SURFACES[selected_surface_idx]
             draw_desk(screen, surf_spec, trails=[])
-            draw_touch_button(screen, MENU_BTN_RECT, "MENU", CARD_BG, (95, 105, 125))
+            draw_touch_button(screen, get_play_bottom_rects()[0], "QUIT", CARD_BG, (95, 105, 125))
 
             if not select_queue:
                 launch_round()
@@ -5986,8 +6427,16 @@ def run_game():
                 was_moving = not pens_stopped(all_active_before)
 
                 clamped_dt = min(dt_frame, 1.0 / 15.0)
-                n_sub = max(PHYSICS_SUBSTEPS, int(math.ceil(clamped_dt * 60.0 * PHYSICS_SUBSTEPS - 0.01)))
-                sub_dt = clamped_dt / n_sub
+                if online_mode_active:
+                    # Fixed step so both clients integrate identically regardless of frame rate.
+                    online_phys_accum = min(online_phys_accum + clamped_dt, 0.25)
+                    n_sub = int(online_phys_accum / ONLINE_FIXED_SUBDT)
+                    online_phys_accum -= n_sub * ONLINE_FIXED_SUBDT
+                    sub_dt = ONLINE_FIXED_SUBDT
+                else:
+                    online_phys_accum = 0.0
+                    n_sub = max(PHYSICS_SUBSTEPS, int(math.ceil(clamped_dt * 60.0 * PHYSICS_SUBSTEPS - 0.01)))
+                    sub_dt = clamped_dt / n_sub
                 for _ in range(n_sub):
                     p1_pool = chalk_pieces if chalk_pieces else [pens[0]]
                     p2_pool = chalk_pieces_p2 if chalk_pieces_p2 else [pens[1]]
@@ -6178,6 +6627,7 @@ def run_game():
                             )
                         if falling_timer == 0:
                             falling_timer = FALL_ANIM_FRAMES
+                        _online_send_settle()
 
                 if falling_timer > 0:
                     falling_timer = max(0, falling_timer - frame_steps)
@@ -6185,16 +6635,6 @@ def run_game():
                         resolve_round_outcome()
 
                 elif was_moving and pens_stopped(get_all_active_pens()):
-                    if online_mode_active and online_net is not None and len(pens) >= 2:
-                        p0_s = _pack_pen_sync_state(pens[0])
-                        p1_s = _pack_pen_sync_state(pens[1])
-                        online_net.send({
-                            "type": "settle",
-                            "player": online_local_slot,
-                            "p0": p0_s,
-                            "p1": p1_s,
-                            "out": [bool(out_flags[0]), bool(out_flags[1])],
-                        })
                     for _gp in get_all_active_pens():
                         _gp["glide_boost"] = False
                         _gp["boost_fx"] = None
@@ -6269,6 +6709,8 @@ def run_game():
                                 comic_bubbles.append(create_comic_ringout_bubble(p2_pos, is_self_out=False))
                             if falling_timer == 0:
                                 falling_timer = FALL_ANIM_FRAMES
+
+                    _online_send_settle()
 
                 if screen_state == "PLAY" and falling_timer == 0 and match_winner is None and pens_stopped(get_all_active_pens()) and is_cpu_turn():
                     if cpu_think_timer == 0:
@@ -6398,7 +6840,7 @@ def run_game():
                     pygame.draw.circle(screen, (255, 120, 120), (int(anchor_world.x), int(anchor_world.y)), 8)
 
                 if falling_timer == 0:
-                    draw_touch_button(screen, get_play_bottom_rects()[0], "MENU", CARD_BG, (95, 105, 125))
+                    draw_touch_button(screen, get_play_bottom_rects()[0], "QUIT", CARD_BG, (95, 105, 125))
                     active_pen = active_flick_pen if active_flick_pen is not None else pens[turn]
 
                     if sudden_death_stage > 0:
@@ -6448,12 +6890,17 @@ def run_game():
 
                     act_now = (not is_cpu_turn()) and falling_timer == 0 and pens_stopped(get_all_active_pens()) and not dragging
                     def_n = surv.get("defeated_pens", 0)
-                    to_boost = SURVIVAL_BOOST_PENS - (def_n % SURVIVAL_BOOST_PENS)
+                    b_ch = surv.get("booster_charge", 0)
+                    r_ch = surv.get("respawn_charge", 0)
+                    to_boost = max(1, SURVIVAL_BOOST_PENS - b_ch)
                     panel_lines = [
                         (survival_tier(surv["cleared"] + 1) if surv["cleared"] + 1 >= SURVIVAL_TIERS[-2][0] else "BOOSTERS", (255, 225, 110)),
                         (f"Defeated: {def_n} pen{'s' if def_n != 1 else ''}", (240, 244, 250)),
-                        (f"Booster in {to_boost} KO{'s' if to_boost != 1 else ''}", (190, 200, 215)),
-                        ("Respawn READY" if def_n >= SURVIVAL_RESPAWN_PENS else f"Respawn at {SURVIVAL_RESPAWN_PENS} KOs", (155, 240, 185) if def_n >= SURVIVAL_RESPAWN_PENS else (190, 200, 215)),
+                        (f"Booster: {b_ch}/{SURVIVAL_BOOST_PENS} clean" + (f" (in {to_boost})" if b_ch < SURVIVAL_BOOST_PENS else ""), (190, 200, 215)),
+                        (
+                            "Respawn READY" if r_ch >= SURVIVAL_RESPAWN_PENS else f"Respawn: {r_ch}/{SURVIVAL_RESPAWN_PENS}",
+                            (155, 240, 185) if r_ch >= SURVIVAL_RESPAWN_PENS else (190, 200, 215),
+                        ),
                     ]
                     for li, (txt, col) in enumerate(panel_lines):
                         surface_txt = small_font.render(_fit_line_to_width(txt, small_font, 190), True, col)
@@ -6481,6 +6928,9 @@ def run_game():
         if surv_notes_open:
             draw_survival_monitor_notes(screen, mouse_pos)
 
+        if quit_confirm_open:
+            draw_quit_confirm(screen, mouse_pos)
+
         draw_duster_overlay(screen)
 
         disp = pygame.display.get_surface()
@@ -6491,6 +6941,7 @@ def run_game():
                 disp.blit(scaled_surf, (0, 0))
         pygame.display.flip()
 
+    _shutdown_online_net()
     pygame.quit()
 
 
@@ -6509,8 +6960,9 @@ def main():
             err_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "penfight_error.log")
             with open(err_path, "w", encoding="utf-8") as f:
                 f.write(err_msg)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_error("could not write penfight_error.log", exc)
+        _shutdown_online_net()
         pygame.quit()
 
 

@@ -31,6 +31,8 @@ class NetClient:
         self.player_idx = None
         self._stop_event = threading.Event()
         self._thread = None
+        self._ws = None
+        self._loop = None
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -40,10 +42,20 @@ class NetClient:
         self._thread.start()
 
     def stop(self):
+        """Signal the socket thread to close. Safe to call from the game thread."""
         self._stop_event.set()
         self.connected = False
+        loop = self._loop
+        ws = self._ws
+        if loop is not None and ws is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(ws.close(), loop)
+            except Exception:
+                pass
 
     def send(self, payload):
+        if not isinstance(payload, dict):
+            return
         self.out_queue.put(payload)
 
     def poll(self):
@@ -61,6 +73,10 @@ class NetClient:
     def join_room(self, code):
         self.send({"type": "join", "room": str(code).strip()})
 
+    def send_leave(self):
+        """Intentional quit — relay tells the other player they chickened out."""
+        self.send({"type": "leave", "player": self.player_idx})
+
     def send_pick(self, pen_id):
         self.send({"type": "pick", "player": self.player_idx, "pen_id": pen_id})
 
@@ -75,12 +91,14 @@ class NetClient:
             "pull": [round(float(pull_xy[0]), 2), round(float(pull_xy[1]), 2)],
         })
 
-    def send_settle(self, p0_state, p1_state):
-        self.send({
-            "type": "settle",
-            "p0": [round(float(v), 3) for v in p0_state],
-            "p1": [round(float(v), 3) for v in p1_state],
-        })
+    def send_settle(self, payload):
+        """Optional helper. main.py usually builds the full settle dict and uses send()."""
+        if isinstance(payload, dict):
+            body = dict(payload)
+            body["type"] = "settle"
+            if "player" not in body:
+                body["player"] = self.player_idx
+            self.send(body)
 
     def send_rematch(self):
         self.send({"type": "rematch", "player": self.player_idx})
@@ -89,6 +107,7 @@ class NetClient:
         asyncio.run(self._ws_loop())
 
     async def _ws_loop(self):
+        self._loop = asyncio.get_running_loop()
         ssl_ctx = _make_ssl_context(self.url)
         try:
             async with websockets.connect(
@@ -97,7 +116,9 @@ class NetClient:
                 open_timeout=60,
                 ping_interval=20,
                 ping_timeout=20,
+                close_timeout=3,
             ) as ws:
+                self._ws = ws
                 self.connected = True
                 self.in_queue.put({"type": "connected"})
 
@@ -110,9 +131,14 @@ class NetClient:
                 )
                 for task in pending:
                     task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
         except Exception as exc:
             self.in_queue.put({"type": "error", "message": f"{type(exc).__name__}: {exc}"})
         finally:
+            self._ws = None
             self.connected = False
             self.in_queue.put({"type": "disconnected"})
 
@@ -122,10 +148,13 @@ class NetClient:
                 msg = json.loads(raw)
             except Exception:
                 continue
+            if not isinstance(msg, dict):
+                continue
             mtype = msg.get("type")
             if mtype in ("created", "ready"):
                 self.room = msg.get("room")
-                self.player_idx = msg.get("player")
+                if msg.get("player") is not None:
+                    self.player_idx = msg.get("player")
             self.in_queue.put(msg)
 
     async def _send_loop(self, ws):
@@ -135,4 +164,11 @@ class NetClient:
             except queue.Empty:
                 await asyncio.sleep(0.02)
                 continue
-            await ws.send(json.dumps(payload))
+            try:
+                await ws.send(json.dumps(payload))
+            except Exception:
+                break
+        try:
+            await ws.close()
+        except Exception:
+            pass
