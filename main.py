@@ -17,7 +17,7 @@ except Exception as _imp_exc:
 pygame.init()
 WIDTH, HEIGHT = 1280, 640
 
-ONLINE_FALLBACK_URL = "wss://penfight-relay-2.onrender.com"
+ONLINE_FALLBACK_URL = "wss://penfight-relay.onrender.com"
 ONLINE_DEFAULT_URL = ONLINE_FALLBACK_URL  # replaced from penfight_settings.json once settings IO is defined
 TOUCH_MOUSE_GRACE_MS = 800  # ignore synthesized mouse events this long after a real touch
 ONLINE_LOBBY_BACK_RECT = pygame.Rect(24, 20, 130, 44)
